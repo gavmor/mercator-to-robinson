@@ -4,7 +4,8 @@
    pick source/target from combos or the thumbnail gallery
    (generated live from the loaded map), convert by inverse
    sampling, compare before/after, save PNG. Optional 15-degree
-   graticule overlay baked into the output."
+   graticule and/or Tissot indicatrix overlays baked into the
+   output."
   (:require [clojure.string :as str]
             [reproject.projections :as proj]
             [reproject.convert :as convert]
@@ -55,6 +56,7 @@
          :phi-max 80.0
          :out-width 2048.0 ; full-res export width; preview capped
          :graticule? false
+         :tissot? false
          :src 0 :preview-src 0 :dst 0
          :thumbs {}
          :status "Loading bundled sample..."}))
@@ -65,7 +67,7 @@
 (defn- convert! []
   ;; Interactive preview: cost is bounded by the preview cap,
   ;; independent of source resolution.
-  (let [{:keys [preview-src phi-max out-width graticule?]} @state]
+  (let [{:keys [preview-src phi-max out-width graticule? tissot?]} @state]
     (when (pos? preview-src)
       ;; Create before releasing the old dst: the frame's state
       ;; snapshot may still reference it for preview.
@@ -73,7 +75,8 @@
             dst (convert/convert! preview-src (src-proj) (dst-proj)
                                   {:phi-max-deg phi-max
                                    :width (long (min out-width 1280.0))
-                                   :graticule? graticule?})]
+                                   :graticule? graticule?
+                                   :tissot? tissot?})]
         (swap! state assoc :dst dst
                :status (str "Converted " (:name (src-proj)) " -> "
                             (:name (dst-proj)) " (" (img-width dst)
@@ -112,13 +115,14 @@
 (defn- save! []
   ;; Full-resolution banded streaming export from the original
   ;; source; peak output memory bounded by band size.
-  (let [{:keys [src out-path phi-max out-width graticule?]} @state]
+  (let [{:keys [src out-path phi-max out-width graticule? tissot?]} @state]
     (when (pos? src)
       (let [[tag w h] (convert/export! src out-path (src-proj)
                                        (dst-proj)
                                        {:phi-max-deg phi-max
                                         :width (long out-width)
-                                        :graticule? graticule?})]
+                                        :graticule? graticule?
+                                        :tissot? tissot?})]
         (swap! state assoc :status
                (if (= tag :ok)
                  (str "Saved " out-path " (" w "x" h ", banded export)")
@@ -195,6 +199,11 @@
     (let [g (checkbox "Graticule overlay" (:graticule? s))]
       (when (not= g (:graticule? s))
         (swap! state assoc :graticule? g)
+        (convert!)))
+    (same-line)
+    (let [t (checkbox "Tissot indicatrix" (:tissot? s))]
+      (when (not= t (:tissot? s))
+        (swap! state assoc :tissot? t)
         (convert!)))
     (set-item-width (* w 0.5))
     (let [p (input-text "Output PNG path" (:out-path s))]

@@ -520,9 +520,243 @@
                 (- eqdc-g (sqrt (+ (* x x)
                                    (* (- eqdc-g y) (- eqdc-g y)))))])}])
 
+;; --- Polyhedral: Waterman Butterfly ----------------------------------
+;; Octahedral W5 net after Steve Waterman, following the
+;; d3-geo-projection geoPolyhedralWaterman construction (ISC,
+;; Mike Bostock): each octahedron face becomes a hexagon (vertices
+;; blended toward edge midpoints), the three corner triangles are
+;; separate faces, every face is gnomonic about its own centre, and
+;; faces are unfolded along a spanning tree by the affine transform
+;; aligning each shared edge with its parent. The net is rotated
+;; -30 degrees and centred on (0, 45) as in d3's defaults, so
+;; forward values match d3-geo-projection (y up here, screen-down
+;; there). Inverse tries every face and accepts only the face the
+;; point actually selects, so the interrupted lobes' empty corners
+;; invert to nil instead of ghosting.
+
+(def ^:private octa-verts
+  [[0.0 90.0] [-90.0 0.0] [0.0 0.0] [90.0 0.0] [180.0 0.0]
+   [0.0 -90.0]])
+(def ^:private octa-faces
+  (mapv (fn [f] (mapv #(nth octa-verts %) f))
+        [[0 2 1] [0 3 2] [5 1 2] [5 2 3]
+         [0 1 4] [0 4 3] [5 4 1] [5 3 4]]))
+
+(defn- cartesian [[lon lat]]
+  (let [lam (* lon deg) phi (* lat deg)]
+    [(* (cos phi) (cos lam)) (* (cos phi) (sin lam)) (sin phi)]))
+(defn- spherical [[x y z]]
+  [(/ (atan2 y x) deg) (/ (asin (clamp-unit z)) deg)])
+(defn- dot3 [a b] (reduce + (map * a b)))
+(defn- cross3 [[ax ay az] [bx by bz]]
+  [(- (* ay bz) (* az by)) (- (* az bx) (* ax bz))
+   (- (* ax by) (* ay bx))])
+(defn- blend3 [a b wa wb]
+  (mapv (fn [x y] (+ (* wa x) (* wb y))) a b))
+
+(def ^:private waterman-hexagons
+  ;; W5: hexagon vertices 0.94868/0.31623 blends toward neighbours
+  ;; (sqrt(0.9)/sqrt(0.1) in d3's constants).
+  (mapv (fn [face]
+          (let [xyz (mapv cartesian face)]
+            (vec (mapcat (fn [i]
+                           (let [a (nth xyz (mod (dec i) 3))
+                                 b (nth xyz i)]
+                             [(spherical (blend3 a b 0.9486832980505138
+                                                 0.31622776601683794))
+                              (spherical (blend3 b a 0.9486832980505138
+                                                 0.31622776601683794))]))
+                         (range 3)))))
+        octa-faces))
+
+(def ^:private waterman-faces
+  (vec (concat waterman-hexagons
+               (mapcat (fn [j]
+                         (let [face (nth octa-faces j)
+                               hex (nth waterman-hexagons j)]
+                           (map (fn [i]
+                                  [(nth face i)
+                                   (nth hex (mod (+ (* i 2) 2) 6))
+                                   (nth hex (mod (+ (* i 2) 1) 6))])
+                                (range 3))))
+                       (range 8)))))
+(def ^:private waterman-parents
+  (vec (concat [-1 0 0 1 0 1 4 5]
+               (mapcat (fn [j] [j j j]) (range 8)))))
+(def ^:private waterman-corner-normals
+  (mapv (fn [j]
+          (let [hex (nth waterman-hexagons j)]
+            (mapv (fn [i]
+                    (cross3 (cartesian (nth hex (mod (+ (* i 2) 2) 6)))
+                            (cartesian (nth hex (mod (+ (* i 2) 1) 6)))))
+                  (range 3))))
+        (range 8)))
+(def ^:private waterman-centers
+  ;; Hexagons: spherical centroid; corner triangles: their vertex.
+  (mapv (fn [face]
+          (if (= 6 (count face))
+            (let [s (reduce (fn [acc c] (mapv + acc (cartesian c)))
+                            [0.0 0.0 0.0] face)
+                  n (sqrt (dot3 s s))]
+              (spherical (mapv #(/ % n) s)))
+            (first face)))
+        waterman-faces))
+
+(defn- waterman-project
+  "Gnomonic about face i's centre, screen coords [east -north]."
+  [i lam phi]
+  (let [[clon clat] (nth waterman-centers i)
+        lam0 (* clon deg) phi0 (* clat deg)
+        center [(* (cos phi0) (cos lam0)) (* (cos phi0) (sin lam0))
+                (sin phi0)]
+        east [(- (sin lam0)) (cos lam0) 0.0]
+        north [(* (- (sin phi0)) (cos lam0))
+               (* (- (sin phi0)) (sin lam0)) (cos phi0)]
+        p [(* (cos phi) (cos lam)) (* (cos phi) (sin lam)) (sin phi)]
+        d (dot3 p center)]
+    [(/ (dot3 p east) d) (- (/ (dot3 p north) d))]))
+
+(defn- waterman-unproject [i x y]
+  (let [[clon clat] (nth waterman-centers i)
+        lam0 (* clon deg) phi0 (* clat deg)
+        center [(* (cos phi0) (cos lam0)) (* (cos phi0) (sin lam0))
+                (sin phi0)]
+        east [(- (sin lam0)) (cos lam0) 0.0]
+        north [(* (- (sin phi0)) (cos lam0))
+               (* (- (sin phi0)) (sin lam0)) (cos phi0)]
+        v (mapv (fn [c e n] (+ c (* x e) (* (- y) n)))
+                center east north)
+        n (sqrt (dot3 v v))
+        [vx vy vz] (mapv #(/ % n) v)]
+    [(atan2 vy vx) (asin (clamp-unit vz))]))
+
+(defn- affine-multiply [m n]
+  [(+ (* (nth m 0) (nth n 0)) (* (nth m 1) (nth n 3)))
+   (+ (* (nth m 0) (nth n 1)) (* (nth m 1) (nth n 4)))
+   (+ (* (nth m 0) (nth n 2)) (* (nth m 1) (nth n 5)) (nth m 2))
+   (+ (* (nth m 3) (nth n 0)) (* (nth m 4) (nth n 3)))
+   (+ (* (nth m 3) (nth n 1)) (* (nth m 4) (nth n 4)))
+   (+ (* (nth m 3) (nth n 2)) (* (nth m 4) (nth n 5)) (nth m 5))])
+
+(defn- edge-align-matrix
+  "Affine transform taking segment b onto segment a (d3 matrix.js)."
+  [[a0 a1] [b0 b1]]
+  (let [ux (- (first a1) (first a0)) uy (- (second a1) (second a0))
+        vx (- (first b1) (first b0)) vy (- (second b1) (second b0))
+        phi (atan2 (- (* ux vy) (* uy vx)) (+ (* ux vx) (* uy vy)))
+        s (/ (sqrt (+ (* ux ux) (* uy uy)))
+             (sqrt (+ (* vx vx) (* vy vy))))]
+    (affine-multiply
+     [1.0 0.0 (first a0) 0.0 1.0 (second a0)]
+     (affine-multiply
+      [s 0.0 0.0 0.0 s 0.0]
+      (affine-multiply
+       [(cos phi) (sin phi) 0.0 (- (sin phi)) (cos phi) 0.0]
+       [1.0 0.0 (- (first b0)) 0.0 1.0 (- (second b0))])))))
+
+(defn- shared-edge [a b]
+  ;; d3's order: scan a forward, b backward; first repeat wins.
+  (loop [xs a found nil]
+    (if (empty? xs)
+      nil
+      (let [x (first xs)
+            hit (some #(= x %) (reverse b))]
+        (cond
+          (and hit found) [found x]
+          hit (recur (rest xs) x)
+          :else (recur (rest xs) found))))))
+
+(def ^:private waterman-transforms
+  (reduce (fn [ts i]
+            (let [parent (nth waterman-parents i)]
+              (if (neg? parent)
+                (conj ts nil)
+                (let [shared (shared-edge (nth waterman-faces i)
+                                          (nth waterman-faces parent))
+                      m (edge-align-matrix
+                         (mapv (fn [[lon lat]]
+                                 (waterman-project parent
+                                                   (* lon deg)
+                                                   (* lat deg)))
+                               shared)
+                         (mapv (fn [[lon lat]]
+                                 (waterman-project i (* lon deg)
+                                                   (* lat deg)))
+                               shared))
+                      pt (nth ts parent)]
+                  (conj ts (if pt (affine-multiply pt m) m))))))
+          [] (range 32)))
+
+(defn- waterman-face-index [lam phi]
+  (let [p [(* (cos phi) (cos lam)) (* (cos phi) (sin lam)) (sin phi)]
+        hex (cond
+              (< lam (- half-pi)) (if (neg? phi) 6 4)
+              (< lam 0.0) (if (neg? phi) 2 0)
+              (< lam half-pi) (if (neg? phi) 3 1)
+              :else (if (neg? phi) 7 5))
+        normals (nth waterman-corner-normals hex)]
+    (cond
+      (neg? (dot3 (nth normals 0) p)) (+ 8 (* 3 hex))
+      (neg? (dot3 (nth normals 1) p)) (+ 9 (* 3 hex))
+      (neg? (dot3 (nth normals 2) p)) (+ 10 (* 3 hex))
+      :else hex)))
+
+(def ^:private waterman-cos30 (cos (* 30.0 deg)))
+(def ^:private waterman-sin30 (sin (* 30.0 deg)))
+
+(defn- waterman-forward [lam phi]
+  (let [i (waterman-face-index lam phi)
+        [px py] (waterman-project i lam phi)
+        t (nth waterman-transforms i)
+        ;; screen coords, then flip y up
+        [sx sy] (if t
+                  [(+ (* (nth t 0) px) (* (nth t 1) py) (nth t 2))
+                   (- (+ (* (nth t 3) px) (* (nth t 4) py)
+                         (nth t 5)))]
+                  [px (- py)])
+        ;; rotate -30 degrees, centre on (0, 45): offset sqrt(2)/2
+        rx (- (* waterman-cos30 sx) (* (- waterman-sin30) sy))
+        ry (+ (* (- waterman-sin30) sx) (* waterman-cos30 sy))]
+    [(- rx (/ sqrt2 2.0)) ry]))
+
+(defn- waterman-inverse [x y]
+  (let [rx (+ x (/ sqrt2 2.0))
+        ;; rotate back +30, flip to screen coords
+        sx (- (* waterman-cos30 rx) (* waterman-sin30 y))
+        sy (- (+ (* waterman-sin30 rx) (* waterman-cos30 y)))]
+    (loop [i 0]
+      (when (< i 32)
+        (let [t (nth waterman-transforms i)
+              [px py] (if t
+                        (let [k (/ 1.0 (- (* (nth t 0) (nth t 4))
+                                          (* (nth t 1) (nth t 3))))
+                              inv [(* k (nth t 4)) (* (- k) (nth t 1))
+                                   (* k (- (* (nth t 1) (nth t 5))
+                                           (* (nth t 2) (nth t 4))))
+                                   (* (- k) (nth t 3)) (* k (nth t 0))
+                                   (* k (- (* (nth t 2) (nth t 3))
+                                           (* (nth t 0) (nth t 5))))]]
+                          [(+ (* (nth inv 0) sx) (* (nth inv 1) sy)
+                              (nth inv 2))
+                           (+ (* (nth inv 3) sx) (* (nth inv 4) sy)
+                              (nth inv 5))])
+                        [sx sy])
+              [lam phi] (waterman-unproject i px py)]
+          (if (= i (waterman-face-index lam phi))
+            [lam phi]
+            (recur (inc i))))))))
+
+(def ^:private polyhedral
+  [{:id :waterman-butterfly :name "Waterman Butterfly"
+    :family "Polyhedral"
+    :extent [-4.018496949512874 4.018496949512874
+             -2.2553754589562875 2.2553754589562875]
+    :forward waterman-forward
+    :inverse waterman-inverse}])
+
 (def registry
   (vec (concat cylindrical pseudocylindrical pseudoazimuthal
-               azimuthal conic)))
+               azimuthal conic polyhedral)))
 
 (defn by-id [id] (first (filter #(= id (:id %)) registry)))
 (defn by-name [name] (first (filter #(= name (:name %)) registry)))

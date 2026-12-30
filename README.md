@@ -8,19 +8,25 @@ Convert a world map image between standard map projections, easily: load, pick, 
 
 ## Projections
 
-23 projections, any source → any target, spherical formulas verified against PROJ: Mercator, Equirectangular, Miller, Gall-Peters, Sinusoidal, Robinson, Mollweide, Eckert IV, Eckert III, Natural Earth, Equal Earth, Kavrayskiy VII, Winkel Tripel, Aitoff, Hammer, Orthographic, Stereographic, Lambert Azimuthal, Azimuthal Equidistant, Gnomonic, Lambert Conformal Conic, Albers Equal-Area Conic, Equidistant Conic. Azimuthal projections centre on (0°, 0°); conics use standard parallels 20°/60°.
+24 projections, any source → any target, spherical formulas verified against PROJ: Mercator, Equirectangular, Miller, Gall-Peters, Sinusoidal, Robinson, Mollweide, Eckert IV, Eckert III, Natural Earth, Equal Earth, Kavrayskiy VII, Winkel Tripel, Aitoff, Hammer, Orthographic, Stereographic, Lambert Azimuthal, Azimuthal Equidistant, Gnomonic, Lambert Conformal Conic, Albers Equal-Area Conic, Equidistant Conic, Waterman Butterfly (octahedral polyhedral net, following d3-geo-projection's construction). Azimuthal projections centre on (0°, 0°); conics use standard parallels 20°/60°.
 
-![All 23 projections, converted from the bundled Mercator sample](docs/screenshots/gallery.png)
+![All 24 projections, converted from the bundled Mercator sample](docs/screenshots/gallery.png)
 
 | Robinson | Orthographic |
 |---|---|
 | ![Robinson](docs/screenshots/robinson.png) | ![Orthographic](docs/screenshots/orthographic.png) |
 
+| Waterman Butterfly | Tissot indicatrix (Robinson) |
+|---|---|
+| ![Waterman Butterfly](docs/screenshots/waterman-butterfly.png) | ![Tissot indicatrix on Robinson](docs/screenshots/tissot-robinson.png) |
+
+The Tissot overlay stamps true 5°-radius small circles (centres every 30°, latitude −60°..60°) forward-projected into the target; their deformation into ellipses is the target projection's local distortion.
+
 ## Use
 
-GUI: `projection-converter.com` — the bundled sample loads automatically with a thumbnail gallery generated from it; click any thumbnail to convert into that projection. Drag and drop an image onto the window, or enter a path and **Load**. Source/target combos, **Swap**, Mercator latitude-extent and output-width sliders, optional 15° graticule overlay, large before/after previews, **Save PNG**.
+GUI: `projection-converter.com` — the bundled sample loads automatically with a thumbnail gallery generated from it; click any thumbnail to convert into that projection. Drag and drop an image onto the window, or enter a path and **Load**. Source/target combos, **Swap**, Mercator latitude-extent and output-width sliders, optional 15° graticule and Tissot indicatrix overlays, large before/after previews, **Save PNG**.
 
-CLI: `projection-converter-cli.com list`, `convert <in> <out.png> [source-id] [target-id] [lat-extent-deg] [--graticule] [--authalic]` (defaults mercator → robinson, extent 80), `checks`.
+CLI: `projection-converter-cli.com list`, `convert <in> <out.png> [source-id] [target-id] [lat-extent-deg] [--graticule] [--tissot] [--authalic]` (defaults mercator → robinson, extent 80), `checks`.
 
 ## Input requirements
 
@@ -38,6 +44,6 @@ Large resolutions: interaction is preview-resolution independent of source size 
 
 ## Build
 
-`app.edn` declares both binaries; CI calls the kit's reusable `build-app.yml`, runs core tests (forward values vs PROJ reference, round-trips) plus a test-driver GUI acceptance (gallery click → convert → graticule → save), smokes Linux/macOS/Windows, and releases APEs on green main.
+`app.edn` declares both binaries; CI calls the kit's reusable `build-app.yml`, runs core tests (forward values vs PROJ reference, round-trips) plus a test-driver GUI acceptance (gallery click → convert → graticule/Tissot → save), smokes Linux/macOS/Windows, and releases APEs on green main.
 
-Domain safety: every inverse rejects out-of-outline points instead of folding them back onto the globe, asin/acos arguments are clamped against polar floating-point creep, and the iterative Mollweide/Eckert IV forwards use bracketed Newton so they cannot stall at the poles. Robinson uses PROJ's cubic spline coefficients rather than linear table interpolation (which drifts up to 0.0024 frame units from PROJ near the poles). Core tests cover a full-frame ghosting grid, outline corners, poles, and near-poles for all 23 projections. `--authalic` treats the target's spherical latitude as authalic and converts to WGS84 geodetic latitude before sampling the source, for compositing against geodetic/Web-Mercator data.
+Domain safety: every inverse rejects out-of-outline points instead of folding them back onto the globe, asin/acos arguments are clamped against polar floating-point creep, and the iterative Mollweide/Eckert IV forwards use bracketed Newton so they cannot stall at the poles. Robinson uses PROJ's cubic spline coefficients rather than linear table interpolation (which drifts up to 0.0024 frame units from PROJ near the poles). Core tests cover a full-frame ghosting grid, outline corners, poles, and near-poles for all 24 projections. `--authalic` treats the target's spherical latitude as authalic and converts to WGS84 geodetic latitude before sampling the source, for compositing against geodetic/Web-Mercator data.

@@ -2,7 +2,7 @@
   "projection-converter CLI:
      list
      convert <in> <out.png> [source-id] [target-id] [lat-extent-deg]
-             [--graticule] [--exact] [--authalic]
+             [--graticule] [--tissot] [--exact] [--authalic]
      bench [width] [out.png] [--exact]
      bench-compare [width]
      checks
@@ -52,7 +52,10 @@ static inline double cli_now_s() {
    :miller [0.5235987756 0.3536931643]
    :eckert-iii [0.4366388495 0.2947778729]
    :gnomonic [0.5773502692 0.4202766255]
-   :equidistant-conic [0.4831525446 0.4294602124]})
+   :equidistant-conic [0.4831525446 0.4294602124]
+   ;; Waterman vs d3-geo-projection geoPolyhedralWaterman
+   ;; (scale 1, centre 0/45, angle -30; y flipped up)
+   :waterman-butterfly [0.6130999110 -0.3554283494]})
 
 (defn checks []
   (let [lam (* 30.0 proj/deg) phi (* 20.0 proj/deg)
@@ -64,7 +67,7 @@ static inline double cli_now_s() {
                   (and (near? x rx 1e-6) (near? y ry 1e-6)
                        (near? lam2 lam 1e-7) (near? phi2 phi 1e-7))))
               proj/registry)
-        extra [(= 23 (count proj/registry))
+        extra [(= 24 (count proj/registry))
                ;; Robinson frame height at sample width (legacy)
                (= 1039 (proj/output-height (proj/by-id :robinson)
                                            80.0 2048))
@@ -89,7 +92,8 @@ static inline double cli_now_s() {
   (let [src (img-create 512 256)]
     (img-fill src)
     (doseq [dst proj/registry]
-      (let [opts {:phi-max-deg 80.0 :width 512 :graticule? true}
+      (let [opts {:phi-max-deg 80.0 :width 512 :graticule? true
+             :tissot? true}
             exact (convert/convert! src (proj/by-id :mercator) dst
                                     (assoc opts :warp :exact))
             grid (convert/convert! src (proj/by-id :mercator) dst
@@ -102,7 +106,8 @@ static inline double cli_now_s() {
                                " " (diff-alpha exact grid)) {})))
         (img-release exact)
         (img-release grid)))
-    ;; Seam/polar traps: non-Mercator sources whose UV field wraps
+    ;; Seam/polar traps (interrupted Waterman included: its lobes
+    ;; are the mixed-validity/seam shape): non-Mercator sources whose UV field wraps
     ;; the antimeridian or folds at poles/outline (orthographic,
     ;; sinusoidal, hammer) into azimuthal/pseudocylindrical
     ;; targets. Interrupted projections are not in the registry
@@ -111,8 +116,9 @@ static inline double cli_now_s() {
     (doseq [src-id [:equirectangular :sinusoidal :orthographic
                     :hammer :stereographic]
             dst-id [:robinson :orthographic :mollweide
-                    :lambert-azimuthal :winkel-tripel]]
-      (let [opts {:phi-max-deg 80.0 :width 512 :graticule? true}
+                    :lambert-azimuthal :waterman-butterfly]]
+      (let [opts {:phi-max-deg 80.0 :width 512 :graticule? true
+             :tissot? true}
             exact (convert/convert! src (proj/by-id src-id)
                                     (proj/by-id dst-id)
                                     (assoc opts :warp :exact))
@@ -131,7 +137,7 @@ static inline double cli_now_s() {
         (img-release grid)))
     (img-release src)
     (println "warp checks passed:" (count proj/registry)
-             "targets + 25 seam/polar pairs")))
+             "targets + 25 seam/polar pairs (tissot on)")))
 
 (defn- find-proj [id-str fallback]
   (if id-str
@@ -150,14 +156,16 @@ static inline double cli_now_s() {
       "convert"
       (let [src (find-proj c (proj/by-id :mercator))
             dst (find-proj d (proj/by-id :robinson))
-            phi-max (if (and e (not (contains? #{"--graticule" "--exact" "--authalic"} e)))
+            phi-max (if (and e (not (contains? #{"--graticule" "--tissot" "--exact" "--authalic"} e)))
                       (stod e) 80.0)
             grat? (boolean (some #(= "--graticule" %) args))
+            tissot? (boolean (some #(= "--tissot" %) args))
             warp (if (some #(= "--exact" %) args) :exact :grid)
             authalic? (boolean (some #(= "--authalic" %) args))
             [tag w h] (convert/convert-file!
                        a b src dst {:phi-max-deg phi-max
-                                    :graticule? grat? :warp warp
+                                    :graticule? grat? :tissot? tissot?
+                                    :warp warp
                                     :authalic? authalic?})]
         (if (= tag :ok)
           (println "wrote" b (str w "x" h)
@@ -216,4 +224,4 @@ static inline double cli_now_s() {
       "checks" (do (checks) (warp-checks))
       (println "usage: list | bench [width] [out.png] [--exact] | bench-compare [width]"
                "| convert <in> <out.png> [source-id] [target-id] [lat-extent-deg]"
-               "[--graticule] [--exact] [--authalic] | checks"))))
+               "[--graticule] [--tissot] [--exact] [--authalic] | checks"))))

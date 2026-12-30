@@ -6,7 +6,12 @@
    the level matching the minification footprint, so per-pixel
    cost is O(1) at any source resolution. Pixels outside either
    domain stay transparent. Optional graticule overlay bakes
-   15-degree lines into the output. Optional :authalic? treats
+   15-degree lines into the output; optional Tissot indicatrix
+   overlay stamps 5-degree-radius small circles (centres every
+   30 degrees, latitude -60..60) forward-projected into the
+   target, so their deformation shows the target's distortion.
+   Tissot stamps are O(centres x perimeter), independent of
+   output size, and land on both engines' bands identically. Optional :authalic? treats
    the target's spherical latitude as authalic and converts to
    geodetic (WGS84) before sampling the source, for compositing
    against geodetic/Web-Mercator data (~20 km mid-latitude shift
@@ -46,7 +51,9 @@
                           image.png_writer_close png-close
                           std.fabs fabs std.floor floor
                           std.ceil ceil
-                          std.log log std.round round}))
+                          std.log log std.round round
+                          std.sin sin std.cos cos std.asin asin
+                          std.atan2 atan2}))
 
 (def ^:private graticule-pixel
   ;; packed RGBA dark slate, mostly opaque
@@ -74,6 +81,7 @@
      :dxmin dxmin :dxmax dxmax :dymin dymin :dymax dymax
      :sxmin sxmin :sxmax sxmax :symin symin :symax symax
      :grat? (get opts :graticule? false)
+     :tissot? (get opts :tissot? false)
      :authalic? (get opts :authalic? false)
      :threshold (* 1.4 (/ (- dxmax dxmin) w))
      :level (mip-level (img-width src) w)}))
@@ -185,16 +193,103 @@
           (recur (inc gy))))
       band)))
 
+
+(def ^:private tissot-pixel
+  ;; packed RGBA magenta, opaque: visible on land and ocean
+  (+ (* 220 16777216) (* 0 65536) (* 120 256) 255))
+
+(defn- tissot-point-px
+  "Forward-project (lam,phi) into band pixel coords [px py] or nil."
+  [{:keys [dst-proj w h dxmin dxmax dymin dymax]} lam phi]
+  (when-let [[x y] (proj/forward dst-proj lam phi)]
+    [(* (/ (- x dxmin) (- dxmax dxmin)) w)
+     (* (/ (- dymax y) (- dymax dymin)) h)]))
+
+(defn- stamp! [band w band-h y0 px py thick]
+  (loop [dy 0]
+    (when (< dy thick)
+      (loop [dx 0]
+        (when (< dx thick)
+          (let [x (+ (long (round px)) dx)
+                y (+ (long (round py)) dy (- y0))]
+            (when (and (>= x 0) (< x w) (>= y 0) (< y band-h))
+              (img-set-pixel band x y tissot-pixel)))
+          (recur (inc dx))))
+      (recur (inc dy)))))
+
+(defn- draw-tissot!
+  "Stamp indicatrix outlines onto a converted band. Each circle is
+   a true small circle on the sphere (angular radius 5 degrees),
+   sampled every 3 degrees of bearing and forward-projected, so
+   the ellipse shape is the projection's actual local deformation,
+   not a Jacobian approximation. Segments jumping across a cut
+   (interrupted lobes, antimeridian) are not connected."
+  [ctx band y0 y1]
+  (let [w (:w ctx) band-h (- y1 y0)
+        thick (max 1 (min 3 (long (round (/ w 1024.0)))))
+        r (* 5.0 proj/deg)]
+    (doseq [lat-deg [-60.0 -30.0 0.0 30.0 60.0]
+            lon-deg (range -180.0 180.0 30.0)]
+      (let [lam0 (* lon-deg proj/deg) phi0 (* lat-deg proj/deg)
+            center [(* (cos phi0) (cos lam0))
+                    (* (cos phi0) (sin lam0)) (sin phi0)]
+            east [(- (sin lam0)) (cos lam0) 0.0]
+            north [(* (- (sin phi0)) (cos lam0))
+                   (* (- (sin phi0)) (sin lam0)) (cos phi0)]
+            pts (mapv (fn [k]
+                        (let [t (* k 3.0 proj/deg)
+                              v (mapv (fn [c e n]
+                                        (+ (* (cos r) c)
+                                           (* (sin r)
+                                              (+ (* (cos t) e)
+                                                 (* (sin t) n)))))
+                                      center east north)
+                              [vx vy vz] v]
+                          (tissot-point-px ctx (atan2 vy vx)
+                                           (asin (max -1.0
+                                                      (min 1.0 vz))))))
+                      (range 121))]
+        ;; centre dot
+        (when-let [[px py] (tissot-point-px ctx lam0 phi0)]
+          (stamp! band w band-h y0 px py thick))
+        (loop [k 0]
+          (when (< k 120)
+            (let [a (nth pts k) b (nth pts (inc k))]
+              (when (and a b
+                         (< (fabs (- (first a) (first b)))
+                            (* 0.25 w))
+                         (< (fabs (- (second a) (second b)))
+                            (* 0.25 (:h ctx))))
+                (let [steps (max 1 (long (round
+                                          (max (fabs (- (first a)
+                                                        (first b)))
+                                               (fabs (- (second a)
+                                                        (second b)))))))]
+                  (loop [s 0]
+                    (when (<= s steps)
+                      (stamp! band w band-h y0
+                              (+ (first a)
+                                 (* (/ s steps)
+                                    (- (first b) (first a))))
+                              (+ (second a)
+                                 (* (/ s steps)
+                                    (- (second b) (second a))))
+                              thick)
+                      (recur (inc s)))))))
+            (recur (inc k))))))))
+
 (defn convert-band!
   "Convert output rows [y0 y1) into a new band handle.
    opts: {:phi-max-deg 80 :width w :graticule? false
-          :warp :grid|:exact :grid-step 16}"
+          :tissot? false :warp :grid|:exact :grid-step 16}"
   [src src-proj dst-proj opts y0 y1]
   (let [ctx (context src src-proj dst-proj opts)]
     (img-build-mip src)
-    (if (= :exact (get opts :warp :grid))
-      (exact-band! ctx y0 y1)
-      (grid-band! ctx opts y0 y1))))
+    (let [band (if (= :exact (get opts :warp :grid))
+                 (exact-band! ctx y0 y1)
+                 (grid-band! ctx opts y0 y1))]
+      (when (:tissot? ctx) (draw-tissot! ctx band y0 y1))
+      band)))
 
 (defn convert!
   "Whole conversion into one handle (previews/thumbnails)."

@@ -49,7 +49,7 @@
   [:robinson :mollweide :eckert-iv :eckert-iii :natural-earth
    :equal-earth :kavrayskiy-vii :winkel-tripel :aitoff :hammer
    :orthographic :lambert-azimuthal :azimuthal-equidistant
-   :sinusoidal]) ;; Gall-Peters is cylindrical: corners are valid
+   :sinusoidal :waterman-butterfly]) ;; Gall-Peters is cylindrical: corners are valid
 
 (defn -main [& _]
   ;; Ghosting: full-frame grid, all projections
@@ -106,6 +106,25 @@
                               (* 30.0 proj/deg) (* lat proj/deg))]
       (check (str "robinson PROJ lat " lat)
              (and (near? x rx 1e-6) (near? y ry 1e-6)))))
+  ;; Waterman Butterfly vs d3-geo-projection reference values
+  ;; (geoPolyhedralWaterman scale 1, centre 0/45, angle -30,
+  ;; y flipped up); interrupted lobes: empty corners nil, and
+  ;; round-trips across several faces.
+  (doseq [[lon lat rx ry] [[30.0 20.0 0.6130999110 -0.3554283494]
+                           [0.0 0.0 0.1120719340 -1.0306305876]
+                           [-30.0 40.0 -0.4809977461 -0.0149547991]
+                           [100.0 -30.0 2.8268973092 0.6524093596]
+                           [-170.0 10.0 -1.8410904964 1.9690333406]]]
+    (let [p (proj/by-id :waterman-butterfly)
+          [x y] (proj/forward p (* lon proj/deg) (* lat proj/deg))
+          [lam phi] (proj/inverse p x y)]
+      (check (str "waterman d3 " lon "," lat)
+             (and (near? x rx 1e-6) (near? y ry 1e-6)
+                  (near? lam (* lon proj/deg) 1e-7)
+                  (near? phi (* lat proj/deg) 1e-7)))))
+  (check "waterman empty corner nil"
+         (nil? (proj/inverse (proj/by-id :waterman-butterfly)
+                             -3.9 2.1)))
   ;; Authalic latitude: known WGS84 value + round-trip
   (check "authalic 45deg"
          (near? (/ (proj/authalic-latitude (* 45.0 proj/deg)) proj/deg)
