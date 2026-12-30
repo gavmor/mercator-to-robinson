@@ -203,7 +203,11 @@
                                              (* (+ gy fy) step-y))))))
                     samples (concat corners interior)
                     n (count (filter identity samples))]
-                (when (or (and (pos? n) (< n 68)) (seam? samples))
+                (when (or (and (pos? n) (< n 68)) (seam? samples)
+                          ;; frame-border cells: warp edge handling
+                          ;; vs exact silhouette (Peirce square)
+                          (zero? gx) (zero? gy)
+                          (= gx (- cols 2)) (= gy (- rows 2)))
                   (loop [py (+ y0 (long (floor (* gy step-y))))]
                     (when (< py (min y1 (+ y0 (long (ceil (* (inc gy) step-y))))))
                       (loop [px (long (floor (* gx step-x)))]
