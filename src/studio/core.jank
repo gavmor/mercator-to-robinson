@@ -8,7 +8,8 @@
   (:require [clojure.string :as str]
             [reproject.projections :as proj]
             [reproject.convert :as convert]
-            [kit.diag :as diag])
+            [kit.diag :as diag]
+            [kit.file-dialog :as file-dialog])
   (:include "plot_bridge.hpp")
   (:include "image_bridge.hpp")
   (:refer-global :rename {ui.set_light_style set-light-style!
@@ -165,6 +166,11 @@
     (same-line)
     (when (button "Load") (load! (:src-path @state)))
     (same-line)
+    (when (button "Browse source...")
+      (file-dialog/open! "open-image" "Open image"
+                         ".png,.jpg,.jpeg,.bmp,.tga,.gif"
+                         (:src-path @state) false))
+    (same-line)
     (when (button "Load sample map") (load! "/zip/mercator-world.png"))
     (set-item-width (* w 0.30))
     (pick! :src (combo "Source projection" (:name (src-proj)) names-csv))
@@ -198,6 +204,10 @@
     (same-line)
     (when (button "Save PNG") (save!))
     (same-line)
+    (when (button "Browse output...")
+      (file-dialog/open! "save-image" "Save PNG" ".png"
+                         (:out-path @state) true))
+    (same-line)
     (text (:status s))
     (separator)
     ;; Before / after, large.
@@ -230,4 +240,13 @@
                                 (str (:name p) " thumbnail")))))))
           (end-table))
         (end-child))))
-  (end-root))
+  (end-root)
+  ;; File picker overlays (kit.file-dialog / ImGuiFileDialog): poll
+  ;; every frame; choosing a source loads it, choosing an output
+  ;; path saves to it (the dialog already confirmed overwrite).
+  (let [res (file-dialog/poll! "open-image")]
+    (when (= :ok (first res)) (load! (second res))))
+  (let [res (file-dialog/poll! "save-image")]
+    (when (= :ok (first res))
+      (swap! state assoc :out-path (second res))
+      (save!))))

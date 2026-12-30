@@ -52,8 +52,12 @@
       (assert-label! "Converted Mercator -> Mollweide (1280x640)")
       (click! "Graticule overlay")
       (assert-label! "Converted Mercator -> Mollweide")
+      (click! "Browse source...")
+      (assert-label! "Open image")
+      (click! "Cancel")
+      (assert-label! "Projection gallery")
       (click! "Save PNG")
       (assert-label! "Saved robinson-world.png (2048x1024, banded export)")
-      (println "GUI acceptance: gallery/convert/graticule/save PASS")
+      (println "GUI acceptance: gallery/convert/graticule/file-picker/save PASS")
       (finally
         (td/disconnect-process!)))))
