@@ -55,7 +55,20 @@ static inline double cli_now_s() {
    :equidistant-conic [0.4831525446 0.4294602124]
    ;; Waterman vs d3-geo-projection geoPolyhedralWaterman
    ;; (scale 1, centre 0/45, angle -30; y flipped up)
-   :waterman-butterfly [0.6130999110 -0.3554283494]})
+   :waterman-butterfly [0.6130999110 -0.3554283494]
+   ;; Polyhedral/interrupted vs d3 (geoPolyhedralButterfly,
+   ;; geoCahillKeyes, geoAirocean, geoPeirceQuincuncial,
+   ;; geoHealpix, geoInterruptedBoggs, geoInterruptedSinuMollweide;
+   ;; scale 1, y flipped up); Nicolosi/Van der Grinten vs PROJ
+   :cahill-butterfly [0.6130999110 -0.3554283494]
+   :cahill-keyes [0.6404726200 0.1501475323]
+   :dymaxion [1.7195953636 4.9250626577]
+   :nicolosi [0.4973035147 0.3701219033]
+   :van-der-grinten [0.5171074248 0.3545642472]
+   :peirce-quincuncial [0.6093750628 1.0105925498]
+   :healpix [0.3333333333 0.2565151075]
+   :boggs [0.4968175238 0.3663707939]
+   :sinu-mollweide [0.1669101242 -0.5946822354]})
 
 (defn checks []
   (let [lam (* 30.0 proj/deg) phi (* 20.0 proj/deg)
@@ -67,7 +80,7 @@ static inline double cli_now_s() {
                   (and (near? x rx 1e-6) (near? y ry 1e-6)
                        (near? lam2 lam 1e-7) (near? phi2 phi 1e-7))))
               proj/registry)
-        extra [(= 24 (count proj/registry))
+        extra [(= 33 (count proj/registry))
                ;; Robinson frame height at sample width (legacy)
                (= 1039 (proj/output-height (proj/by-id :robinson)
                                            80.0 2048))
@@ -106,17 +119,18 @@ static inline double cli_now_s() {
                                " " (diff-alpha exact grid)) {})))
         (img-release exact)
         (img-release grid)))
-    ;; Seam/polar traps (interrupted Waterman included: its lobes
-    ;; are the mixed-validity/seam shape): non-Mercator sources whose UV field wraps
+    ;; Seam/polar traps: non-Mercator sources whose UV field wraps
     ;; the antimeridian or folds at poles/outline (orthographic,
-    ;; sinusoidal, hammer) into azimuthal/pseudocylindrical
-    ;; targets. Interrupted projections are not in the registry
-    ;; yet; when added they belong in this list (their lobes are
-    ;; the same mixed-validity/seam shape).
+    ;; sinusoidal, hammer) into azimuthal/pseudocylindrical and
+    ;; interrupted/polyhedral targets (their lobes are the
+    ;; mixed-validity/seam shape).
     (doseq [src-id [:equirectangular :sinusoidal :orthographic
                     :hammer :stereographic]
             dst-id [:robinson :orthographic :mollweide
-                    :lambert-azimuthal :waterman-butterfly]]
+                    :lambert-azimuthal :waterman-butterfly
+                    :cahill-butterfly :cahill-keyes :dymaxion
+                    :peirce-quincuncial :healpix :boggs
+                    :sinu-mollweide :nicolosi]]
       (let [opts {:phi-max-deg 80.0 :width 512 :graticule? true
              :tissot? true}
             exact (convert/convert! src (proj/by-id src-id)
@@ -137,7 +151,7 @@ static inline double cli_now_s() {
         (img-release grid)))
     (img-release src)
     (println "warp checks passed:" (count proj/registry)
-             "targets + 25 seam/polar pairs (tissot on)")))
+             "targets + seam/polar pairs (tissot on)")))
 
 (defn- find-proj [id-str fallback]
   (if id-str

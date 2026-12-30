@@ -49,11 +49,13 @@
   [:robinson :mollweide :eckert-iv :eckert-iii :natural-earth
    :equal-earth :kavrayskiy-vii :winkel-tripel :aitoff :hammer
    :orthographic :lambert-azimuthal :azimuthal-equidistant
-   :sinusoidal :waterman-butterfly]) ;; Gall-Peters cylindrical: corners valid
+   :sinusoidal :waterman-butterfly :cahill-butterfly :cahill-keyes
+   :dymaxion :nicolosi :van-der-grinten :peirce-quincuncial
+   :healpix :boggs :sinu-mollweide]) ;; Gall-Peters cylindrical: corners valid
 
 (defn -main [& _]
   (cli/checks)
-  (assert (= 24 (count proj/registry)))
+  (assert (= 33 (count proj/registry)))
   (assert (= "Robinson" (:name (proj/by-id :robinson))))
   (assert (nil? (proj/inverse (proj/by-id :orthographic) 0.9 0.9)))
   ;; Ghosting: full-frame grid, all projections

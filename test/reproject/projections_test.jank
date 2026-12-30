@@ -49,7 +49,9 @@
   [:robinson :mollweide :eckert-iv :eckert-iii :natural-earth
    :equal-earth :kavrayskiy-vii :winkel-tripel :aitoff :hammer
    :orthographic :lambert-azimuthal :azimuthal-equidistant
-   :sinusoidal :waterman-butterfly]) ;; Gall-Peters is cylindrical: corners are valid
+   :sinusoidal :waterman-butterfly :cahill-butterfly :cahill-keyes
+   :dymaxion :nicolosi :van-der-grinten :peirce-quincuncial
+   :healpix :boggs :sinu-mollweide]) ;; Gall-Peters is cylindrical: corners are valid
 
 (defn -main [& _]
   ;; Ghosting: full-frame grid, all projections

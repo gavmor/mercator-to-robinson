@@ -30,6 +30,7 @@
                           std.asin asin std.acos acos std.atan atan
                           std.atan2 atan2 std.sinh sinh std.log log
                           std.sqrt sqrt std.pow pow std.fabs fabs
+                          std.cosh cosh std.tanh tanh std.exp exp
                           std.floor floor std.round round}))
 
 (def pi 3.141592653589793)
@@ -753,13 +754,1270 @@
             [lam phi]
             (recur (inc i))))))))
 
+
+;; --- Generic polyhedral nets -----------------------------------------
+;; The Waterman construction above, generalized: a net is faces
+;; (polygons of [lon lat] degrees), a parent spanning tree, a
+;; per-face projection to screen coords [east -north], its inverse,
+;; and a face selector. Faces are unfolded by the affine transform
+;; aligning each shared edge with its parent (d3-geo-polygon's
+;; polyhedral engine, ISC). Inverse tries every face and accepts a
+;; candidate only if it selects that face, forwards back to the
+;; point, or lies inside the face polygon -- so empty corners of
+;; interrupted lobes invert to nil instead of ghosting, while seam
+;; duplicates still invert to their geographic point.
+
+(defn- wrap-lam [lam]
+  (let [w (mod (+ lam pi) (* 2.0 pi))]
+    (- (if (neg? w) (+ w (* 2.0 pi)) w) pi)))
+
+(defn- rotate-lonlat
+  "d3-geo rotation [dlon dlat roll] degrees applied to [lam phi]."
+  [lam phi dlon dlat roll]
+  (let [lam (wrap-lam (+ lam (* dlon deg)))
+        dp (* dlat deg) dg (* roll deg)
+        cos-phi (cos phi)
+        x (* (cos lam) cos-phi) y (* (sin lam) cos-phi) z (sin phi)
+        k (+ (* z (cos dp)) (* x (sin dp)))
+        a (- (* y (cos dg)) (* k (sin dg)))
+        b (- (* x (cos dp)) (* z (sin dp)))]
+    [(atan2 a b)
+     (atan2 (+ (* k (cos dg)) (* y (sin dg)))
+            (sqrt (+ (* a a) (* b b))))]))
+
+(defn- rotate-lonlat-inv [lam phi dlon dlat roll]
+  (let [dp (* dlat deg) dg (* roll deg)
+        cos-phi (cos phi)
+        x (* (cos lam) cos-phi) y (* (sin lam) cos-phi) z (sin phi)
+        k (- (* z (cos dg)) (* y (sin dg)))
+        a (+ (* y (cos dg)) (* z (sin dg)))
+        b (+ (* x (cos dp)) (* k (sin dp)))]
+    [(wrap-lam (- (atan2 a b) (* dlon deg)))
+     (atan2 (- (* k (cos dp)) (* x (sin dp)))
+            (sqrt (+ (* a a) (* b b))))]))
+
+(defn- newton-inverse-seeded
+  "Damped 2D Newton inversion of fwd, seeded at [lam0 phi0];
+   line-search damping keeps it from jumping across the
+   discontinuities at polyhedral seams and lobe boundaries,
+   where plain Newton (newton-inverse) diverges."
+  [fwd x y lam0 phi0]
+  (loop [lam (clamp lam0 (- pi) pi)
+         phi (clamp phi0 (- half-pi) half-pi) i 0]
+    (let [f (fwd lam phi)]
+      (if (nil? f)
+        nil
+        (let [[fx fy] f
+              rx (- fx x) ry (- fy y)
+              err (+ (fabs rx) (fabs ry))]
+          (cond
+            (< err 1e-13) [(wrap-lam lam) phi]
+            (>= i 80) (when (< err 1e-10) [(wrap-lam lam) phi])
+            :else
+            (let [h 1e-6
+                  fa (fwd (+ lam h) phi)
+                  fb (fwd lam (+ phi h))]
+              (if (or (nil? fa) (nil? fb))
+                nil
+                (let [[ax ay] fa [bx by] fb
+                      j00 (/ (- ax fx) h) j10 (/ (- ay fy) h)
+                      j01 (/ (- bx fx) h) j11 (/ (- by fy) h)
+                      det (- (* j00 j11) (* j01 j10))]
+                  (if (< (fabs det) 1e-14)
+                    nil
+                    (let [dlam (/ (- (* rx j11) (* ry j01)) det)
+                          dphi (/ (- (* j00 ry) (* j10 rx)) det)
+                          step (loop [s 1.0]
+                                 (if (<= s 1e-5)
+                                   nil
+                                   (let [lam2 (clamp (- lam (* s dlam))
+                                                     (- pi) pi)
+                                         phi2 (clamp (- phi (* s dphi))
+                                                     (- half-pi) half-pi)
+                                         f2 (fwd lam2 phi2)]
+                                     (if (and f2
+                                              (< (+ (fabs (- (first f2) x))
+                                                    (fabs (- (second f2) y)))
+                                                 err))
+                                       [lam2 phi2]
+                                       (recur (* s 0.5))))))]
+                      (if step
+                        (recur (first step) (second step) (inc i))
+                        nil))))))))))))
+
+(defn- face-centroid [face]
+  (let [s (reduce (fn [acc c] (mapv + acc (cartesian c)))
+                  [0.0 0.0 0.0] face)
+        n (sqrt (dot3 s s))]
+    (spherical (mapv #(/ % n) s))))
+
+(defn- affine-apply [t p]
+  (if t
+    [(+ (* (nth t 0) (first p)) (* (nth t 1) (second p)) (nth t 2))
+     (+ (* (nth t 3) (first p)) (* (nth t 4) (second p)) (nth t 5))]
+    p))
+
+(defn- affine-inverse [m]
+  (let [k (/ 1.0 (- (* (nth m 0) (nth m 4)) (* (nth m 1) (nth m 3))))]
+    [(* k (nth m 4)) (* (- k) (nth m 1))
+     (* k (- (* (nth m 1) (nth m 5)) (* (nth m 2) (nth m 4))))
+     (* (- k) (nth m 3)) (* k (nth m 0))
+     (* k (- (* (nth m 2) (nth m 3)) (* (nth m 0) (nth m 5))))]))
+
+(defn- polyhedral-net
+  [faces parents project unproject face-index]
+  (let [transforms
+        (reduce (fn [ts i]
+                  (let [parent (nth parents i)]
+                    (if (neg? parent)
+                      (conj ts nil)
+                      (let [shared (vec (filter
+                                         (fn [v]
+                                           (some #(= v %)
+                                                 (nth faces parent)))
+                                         (nth faces i)))
+                            m (edge-align-matrix
+                               (mapv (fn [[lon lat]]
+                                       (project parent (* lon deg)
+                                                (* lat deg)))
+                                     (take 2 shared))
+                               (mapv (fn [[lon lat]]
+                                       (project i (* lon deg)
+                                                (* lat deg)))
+                                     (take 2 shared)))
+                            pt (nth ts parent)]
+                        (conj ts (if pt (affine-multiply pt m) m))))))
+                [] (range (count faces)))
+        normals
+        (mapv (fn [face]
+                (let [cv (cartesian (face-centroid face))
+                      n (count face)]
+                  (mapv (fn [i]
+                          (let [nn (cross3 (cartesian (nth face i))
+                                           (cartesian
+                                            (nth face (mod (inc i) n))))]
+                            (if (neg? (dot3 nn cv))
+                              (mapv - nn)
+                              nn)))
+                        (range n))))
+              faces)
+        face-polys
+        (mapv (fn [i]
+                (mapv (fn [[lon lat]]
+                        (let [q (affine-apply
+                                 (nth transforms i)
+                                 (project i (* lon deg) (* lat deg)))]
+                          [(first q) (- (second q))]))
+                      (nth faces i)))
+              (range (count faces)))
+        forward (fn [lam phi]
+                  (let [i (face-index lam phi)
+                        q (affine-apply (nth transforms i)
+                                        (project i lam phi))]
+                    [(first q) (- (second q))]))]
+    {:forward forward
+     :inverse
+     (fn [x y]
+       ;; Only faces whose projected polygon contains (or nearly
+       ;; contains: face edges are curves, polygons straight) the
+       ;; point get a Newton unproject; outside all faces is nil.
+       (let [candidates
+             (filter (fn [i]
+                       (let [poly (nth face-polys i)
+                             n (count poly)]
+                         (or (loop [j 0 inside false]
+                               (if (< j n)
+                                 (let [[x1 y1] (nth poly j)
+                                       [x2 y2] (nth poly (mod (inc j) n))]
+                                   (recur (inc j)
+                                          (if (not= (> y1 y) (> y2 y))
+                                            (if (< x (+ x1 (* (- x2 x1)
+                                                              (/ (- y y1)
+                                                                 (- y2 y1)))))
+                                              (not inside)
+                                              inside)
+                                            inside)))
+                                 inside))
+                             (loop [j 0]
+                               (when (< j n)
+                                 (let [[x1 y1] (nth poly j)
+                                       [x2 y2] (nth poly (mod (inc j) n))
+                                       dx (- x2 x1) dy (- y2 y1)
+                                       l2 (+ (* dx dx) (* dy dy))
+                                       t (if (pos? l2)
+                                           (clamp (/ (+ (* (- x x1) dx)
+                                                        (* (- y y1) dy))
+                                                     l2)
+                                                  0.0 1.0)
+                                           0.0)
+                                       px (- x (+ x1 (* t dx)))
+                                       py (- y (+ y1 (* t dy)))]
+                                   (if (< (+ (* px px) (* py py)) 0.0009)
+                                     true
+                                     (recur (inc j)))))))))
+                     (range (count faces)))]
+         (loop [cs (seq candidates)]
+           (when cs
+             (let [i (first cs)]
+           (let [t (nth transforms i)
+                 p (if t
+                     (affine-apply (affine-inverse t) [x (- y)])
+                     [x (- y)])
+                 ll (unproject i (first p) (second p))]
+             (if (nil? ll)
+               (recur (next cs))
+               (let [lam (wrap-lam (first ll)) phi (second ll)]
+                 (cond
+                   (or (not (finite? lam)) (not (finite? phi))
+                       (> (fabs phi) (+ half-pi 1e-9)))
+                   (recur (next cs))
+                   (= i (face-index lam phi)) [lam phi]
+                   :else
+                   (let [q (forward lam phi)
+                         pv [(* (cos phi) (cos lam))
+                             (* (cos phi) (sin lam)) (sin phi)]]
+                     (if (or (< (+ (fabs (- (first q) x))
+                                   (fabs (- (second q) y)))
+                                1e-7)
+                             (every? #(>= (dot3 % pv) -1e-9)
+                                     (nth normals i)))
+                       [lam phi]
+                       (recur (next cs)))))))))))))}))
+
+(defn- gnomonic-face-project [centers]
+  (fn [i lam phi]
+    (let [[clon clat] (nth centers i)
+          lam0 (* clon deg) phi0 (* clat deg)
+          center [(* (cos phi0) (cos lam0)) (* (cos phi0) (sin lam0))
+                  (sin phi0)]
+          east [(- (sin lam0)) (cos lam0) 0.0]
+          north [(* (- (sin phi0)) (cos lam0))
+                 (* (- (sin phi0)) (sin lam0)) (cos phi0)]
+          p [(* (cos phi) (cos lam)) (* (cos phi) (sin lam)) (sin phi)]
+          d (dot3 p center)]
+      [(/ (dot3 p east) d) (- (/ (dot3 p north) d))])))
+
+(defn- gnomonic-face-unproject [centers]
+  (fn [i x y]
+    (let [[clon clat] (nth centers i)
+          lam0 (* clon deg) phi0 (* clat deg)
+          center [(* (cos phi0) (cos lam0)) (* (cos phi0) (sin lam0))
+                  (sin phi0)]
+          east [(- (sin lam0)) (cos lam0) 0.0]
+          north [(* (- (sin phi0)) (cos lam0))
+                 (* (- (sin phi0)) (sin lam0)) (cos phi0)]
+          v (mapv (fn [c e n] (+ c (* x e) (* (- y) n)))
+                  center east north)
+          n (sqrt (dot3 v v))
+          [vx vy vz] (mapv #(/ % n) v)]
+      [(atan2 vy vx) (asin (clamp-unit vz))])))
+
+(defn- octant-index [lam phi]
+  (cond
+    (< lam (- half-pi)) (if (neg? phi) 6 4)
+    (< lam 0.0) (if (neg? phi) 2 0)
+    (< lam half-pi) (if (neg? phi) 3 1)
+    :else (if (neg? phi) 7 5)))
+
+;; Cahill butterfly (1909): octahedral net, gnomonic faces,
+;; d3 geoPolyhedralButterfly orientation (angle -30, centre 0/45,
+;; as Waterman but triangular faces instead of hexagons).
+(def ^:private cahill-butterfly-net
+  (let [centers (mapv face-centroid octa-faces)]
+    (polyhedral-net octa-faces [-1 0 0 1 0 1 4 5]
+                    (gnomonic-face-project centers)
+                    (gnomonic-face-unproject centers)
+                    octant-index)))
+
+(defn- cahill-butterfly-forward [lam phi]
+  (let [[sx sy] ((:forward cahill-butterfly-net) lam phi)
+        rx (- (* waterman-cos30 sx) (* (- waterman-sin30) sy))
+        ry (+ (* (- waterman-sin30) sx) (* waterman-cos30 sy))]
+    [(- rx (/ sqrt2 2.0)) ry]))
+
+(defn- cahill-butterfly-inverse [x y]
+  (let [rx (+ x (/ sqrt2 2.0))
+        sx (- (* waterman-cos30 rx) (* waterman-sin30 y))
+        sy (+ (* waterman-sin30 rx) (* waterman-cos30 y))]
+    ((:inverse cahill-butterfly-net) sx sy)))
+
+;; Cahill-Keyes (1975): Keyes's M arrangement of Cahill's octants
+;; with his adjusted graticule (d3 geoCahillKeyes, after Mary Jo
+;; Graca's implementation, ISC). Corners are cut where the
+;; graticule bends (17 degrees from the poles, 15 along meridians)
+;; and reattached to their faces, reassembling Antarctica.
+;; Dividing meridian 20W: input longitude shifted +20, frame
+;; centred vertically by sqrt(3)/2. (Wikipedia's table has no
+;; separate "Cahill 1975" projection; this is it.)
+
+(defn- ck-raw
+  "Cahill-Keyes half-octant graticule, mg = 1. [lam phi] -> [x y]
+   in Keyes's M coordinates (screen orientation as d3)."
+  [lam phi]
+  (let [mg 1.0
+        k (sqrt 3.0) sin60 (/ k 2.0)
+        length-ma (* 940.0 (/ mg 10000.0))
+        len-par-0-73 (/ mg 100.0)
+        len-par-75-90 (/ (- mg length-ma (* len-par-0-73 75.0)) 15.0)
+        point-m [0.0 0.0] point-g [mg 0.0]
+        point-n [mg (* mg (tan (* 30.0 deg)))]
+        point-a [length-ma 0.0]
+        distance (fn [p1 p2]
+                   (sqrt (+ (pow (- (first p1) (first p2)) 2.0)
+                            (pow (- (second p1) (second p2)) 2.0))))
+        interpolate (fn [length total start end]
+                      [(+ (first start)
+                          (* (- (first end) (first start))
+                             (/ length total)))
+                       (+ (second start)
+                          (* (- (second end) (second start))
+                             (/ length total)))])
+        line-intersection
+        (fn [p1 s1 p2 s2]
+          (let [m1 (tan (* s1 deg)) m2 (tan (* s2 deg))
+                x (/ (+ (- (* m1 (first p1)) (* m2 (first p2)))
+                        (- (second p2) (second p1)))
+                     (- m1 m2))]
+            [x (+ (* m1 (- x (first p1))) (second p1))]))
+        point-b (line-intersection point-m 30.0 point-a 45.0)
+        length-ab (distance point-a point-b)
+        length-mb (distance point-m point-b)
+        point-d (interpolate length-mb (distance point-m point-n)
+                             point-n point-m)
+        point-f [mg (- (distance point-n point-g) length-mb)]
+        point-e [(- (first point-n) (* length-ma (sin (* 30.0 deg))))
+                 (- (second point-n) (* length-ma (cos (* 30.0 deg))))]
+        length-gf (distance point-g point-f)
+        delta-m-eq (/ (+ length-gf length-ab) 45.0)
+        length-ap75 (* 15.0 len-par-75-90)
+        length-ap73 (- mg length-ma (* len-par-0-73 73.0))
+        from-a (fn [l m]
+                 [(+ length-ma (* l (cos (* m deg))))
+                  (* l (sin (* m deg)))])
+        point-t (line-intersection (from-a length-ap73 30.0) -60.0
+                                   point-b 30.0)
+        equator (fn [m]
+                  (let [l (* delta-m-eq m)]
+                    (if (<= l length-gf)
+                      [mg l]
+                      (interpolate (- l length-gf) length-ab
+                                   point-f point-e))))
+        joint-t (fn [m]
+                  (line-intersection point-m (/ (* 2.0 m) 3.0)
+                                     (equator m) (/ m 3.0)))
+        joint-f (fn [m]
+                  (line-intersection point-a m point-m
+                                     (/ (* 2.0 m) 3.0)))
+        len-torrid (fn [m] (distance (equator m) (joint-t m)))
+        len-middle (fn [m] (distance (joint-t m) (joint-f m)))
+        parallel73
+        (fn [m]
+          (let [jf (joint-f m)
+                p73 (if (<= m 30.0)
+                      (from-a length-ap73 m)
+                      (line-intersection point-t -60.0 jf m))
+                lf (distance jf p73)]
+            (if (> m 44.0)
+              (let [xy (line-intersection point-t -60.0 jf
+                                          (* (/ 2.0 3.0) m))]
+                (if (> (first xy) (first p73))
+                  [xy (- (distance jf xy))]
+                  [p73 lf]))
+              [p73 lf])))
+        l-f29 (second (parallel73 29.0))
+        l-t29 (len-torrid 29.0)
+        l-m29 (len-middle 29.0)
+        point-v (interpolate (- (* 15.0 (/ (+ l-t29 l-m29 l-f29) 73.0))
+                                l-t29)
+                             l-m29 (joint-t 29.0) (joint-f 29.0))
+        yc (/ (- (+ (pow (first point-v) 2.0)
+                    (pow (second point-v) 2.0))
+                 (+ (pow (first point-d) 2.0)
+                    (pow (second point-d) 2.0)))
+              (* 2.0 (- (+ (* k (first point-v)) (second point-v))
+                        (+ (* k (first point-d)) (second point-d)))))
+        point-c [(* k yc) yc]
+        radius (distance point-c point-d)
+        circle-line-intersection
+        (fn [p1 p2]
+          (let [x1 (first p1) y1 (second p1)
+                x2 (first p2) y2 (second p2)
+                xc (first point-c) yc2 (second point-c)
+                a (+ (pow (- x2 x1) 2.0) (pow (- y2 y1) 2.0))
+                b (* 2.0 (+ (* (- x2 x1) (- x1 xc))
+                            (* (- y2 y1) (- y1 yc2))))
+                c (- (+ (* xc xc) (* yc2 yc2) (* x1 x1) (* y1 y1))
+                     (* 2.0 (+ (* xc x1) (* yc2 y1)))
+                     (* radius radius))
+                d (- (* b b) (* 4.0 a c))]
+            (when (and (not (zero? a)) (>= d 0.0))
+              (let [us [(/ (+ (- b) (sqrt d)) (* 2.0 a))
+                        (/ (- (- b) (sqrt d)) (* 2.0 a))]]
+                (first (keep (fn [u]
+                               (when (and (>= u 0.0) (<= u 1.0))
+                                 [(+ x1 (* u (- x2 x1)))
+                                  (+ y1 (* u (- y2 y1)))]))
+                             us))))))
+        mp2xy
+        (fn [m p]
+          (cond
+            (>= p 75.0)
+            (from-a (* len-par-75-90 (- 90.0 p)) m)
+            (zero? m)
+            [(- mg (* p len-par-0-73)) 0.0]
+            (zero? p)
+            (equator m)
+            (and (>= p 73.0) (<= m 30.0))
+            (from-a (+ length-ap75 (* (- 75.0 p) len-par-0-73)) m)
+            (= m 45.0)
+            (cond
+              (<= p 15.0) (interpolate p 15.0 point-e point-d)
+              (<= p 73.0) (interpolate (- p 15.0) 58.0 point-d point-t)
+              :else
+              (let [p75 (from-a length-ap75 45.0)
+                    lf (distance point-t point-b)
+                    lf75 (distance point-b p75)
+                    l (* (- 75.0 p) (/ (+ lf75 lf) 2.0))]
+                (if (<= l lf75)
+                  (interpolate l lf75 p75 point-b)
+                  (interpolate (- l lf75) lf point-b
+                               (first (parallel73 m))))))
+            :else
+            (let [[p73 lf] (parallel73 m)
+                  lt (len-torrid m) lm (len-middle m)
+                  segment (fn [l]
+                            (cond
+                              (<= l lt)
+                              (interpolate l lt (equator m) (joint-t m))
+                              (<= l (+ lt lm))
+                              (interpolate (- l lt) lm
+                                           (joint-t m) (joint-f m))
+                              :else
+                              (interpolate (- l lt lm) lf
+                                           (joint-f m) p73)))]
+              (cond
+                (<= m 29.0)
+                (segment (* p (/ (+ lt lm lf) 73.0)))
+                (>= p 73.0)
+                (let [p75 (from-a length-ap75 m)
+                      lf75 (distance (joint-f m) p75)
+                      l (* (- 75.0 p) (/ (- lf75 lf) 2.0))]
+                  (if (<= l lf75)
+                    (interpolate l lf75 p75 (joint-f m))
+                    (interpolate (- l lf75) (- lf) (joint-f m) p73)))
+                :else
+                (let [p15 (circle-line-intersection (joint-t m)
+                                                    (joint-f m))
+                      l15 (if p15
+                            (+ lt (distance (joint-t m) p15))
+                            (- lt (distance
+                                   (joint-t m)
+                                   (or (circle-line-intersection
+                                        (equator m) (joint-t m))
+                                       point-m))))
+                      l (if (<= p 15.0)
+                          (* p (/ l15 15.0))
+                          (+ l15 (* (- p 15.0)
+                                    (/ (- (+ lt lm lf) l15) 58.0))))]
+                  (segment l))))))]
+    (if (or (> (fabs lam) pi) (> (fabs phi) half-pi))
+      nil
+      (let [lon (/ lam deg) lat (/ phi deg)
+            m (- (mod (+ lon 720.0) 90.0) 45.0)
+            octant (long (+ (/ (+ lon 180.0) 90.0) 1.0))
+            cos-angle (if (odd? octant) -0.5 0.5)
+            sin-angle (- sin60)
+            [x0 y0] (mp2xy (fabs m) (fabs lat))
+            y (* (cond (pos? m) 1.0 (neg? m) -1.0 :else 0.0) y0)
+            x (if (neg? lat) (- (* 2.0 mg) x0) x0)
+            x1 (- (* x cos-angle) (* y sin-angle))]
+        [(if (or (= octant 3) (= octant 4)) (+ x1 mg) (- x1 mg))
+         (+ (* x sin-angle) (* y cos-angle))]))))
+
+(def ^:private ck-faces
+  (let [t (tan (* 30.0 deg))
+        x (/ 0.094 (- 1.0 t))
+        ab (* sqrt2 t x)
+        gf (- t (/ x (cos (* 30.0 deg))))
+        equator-cut (* 45.0 (/ ab (+ gf ab)))
+        cut (fn [a b]
+              (let [theta (* (cond
+                               (> (fabs (nth a 2)) 0.5) 17.0
+                               (> (fabs (nth b 2)) 0.5) 15.0
+                               :else equator-cut)
+                             deg)]
+                [(cos theta) (sin theta)]))
+        hexagons
+        (mapv (fn [face]
+                (let [xyz (mapv cartesian face)]
+                  (vec (mapcat
+                        (fn [i]
+                          (let [b (nth xyz i)
+                                a (nth xyz (mod (+ i 2) 3))]
+                            (mapv (fn [[u v]]
+                                    (let [[wa wb] (cut u v)]
+                                      (spherical
+                                       (blend3 u v wa wb))))
+                                  [[a b] [b a]])))
+                        (range 3)))))
+              octa-faces)
+        corners
+        (vec (mapcat (fn [j]
+                       (let [face (nth octa-faces j)
+                             hex (nth hexagons j)]
+                         (map (fn [i]
+                                [(nth face i)
+                                 (nth hex (mod (+ (* i 2) 2) 6))
+                                 (nth hex (mod (+ (* i 2) 1) 6))])
+                              (range 3))))
+                     (range 8)))
+        normals
+        (mapv (fn [j]
+                (let [hex (nth hexagons j)]
+                  (mapv (fn [i]
+                          (cross3 (cartesian
+                                   (nth hex (mod (+ (* i 2) 2) 6)))
+                                  (cartesian
+                                   (nth hex (mod (+ (* i 2) 1) 6)))))
+                        (range 3))))
+              (range 8))]
+    {:faces (vec (concat hexagons corners))
+     :parents (vec (concat [-1 3 0 2 0 1 4 5]
+                           (mapcat (fn [j] [j j j]) (range 8))))
+     :normals normals}))
+
+(def ^:private cahill-keyes-net
+  (let [faces (:faces ck-faces)
+        centers (mapv face-centroid faces)
+        normals (:normals ck-faces)
+        face-index (fn [lam phi]
+                     (let [p [(* (cos phi) (cos lam))
+                              (* (cos phi) (sin lam)) (sin phi)]
+                           h (octant-index lam phi)
+                           ns (nth normals h)]
+                       (cond
+                         (neg? (dot3 (nth ns 0) p)) (+ 8 (* 3 h))
+                         (neg? (dot3 (nth ns 1) p)) (+ 9 (* 3 h))
+                         (neg? (dot3 (nth ns 2) p)) (+ 10 (* 3 h))
+                         :else h)))]
+    (polyhedral-net
+     faces (:parents ck-faces)
+     (fn [i lam phi]
+       (let [r (ck-raw lam phi)]
+         [(first r) (- (second r))]))
+     (fn [i x y]
+       (let [c (nth centers i)]
+         (newton-inverse-seeded
+          (fn [lam phi]
+            (let [r (ck-raw lam phi)]
+              (when r [(first r) (- (second r))])))
+          x y (* (first c) deg) (* (second c) deg))))
+     face-index)))
+
+(defn- cahill-keyes-forward [lam phi]
+  (let [q ((:forward cahill-keyes-net)
+           (wrap-lam (+ lam (* 20.0 deg))) phi)]
+    [(first q) (+ (second q) (/ (sqrt 3.0) 2.0))]))
+
+(defn- cahill-keyes-inverse [x y]
+  (let [ll ((:inverse cahill-keyes-net) x (- y (/ (sqrt 3.0) 2.0)))]
+    (when ll
+      [(wrap-lam (- (first ll) (* 20.0 deg))) (second ll)])))
+
+;; Dymaxion (Fuller 1943/1954 AirOcean): icosahedral net with
+;; Gray-Fuller face projection (d3 geoAirocean, ISC; Gray 1995
+;; formulae public domain), Fuller's arrangement: input rotated
+;; [-83.65929 25.44458 -87.45184], plane rotated -60, centred on
+;; (126, 0). Two faces are split so continents stay contiguous.
+
+(defn- gray-fuller [lam phi]
+  (let [sqrt3 (sqrt 3.0)
+        z (/ (sqrt (+ 5.0 (* 2.0 (sqrt 5.0)))) (sqrt 15.0))
+        el (/ (sqrt 8.0) (sqrt (+ 5.0 (sqrt 5.0))))
+        dve (/ (sqrt (+ 3.0 (sqrt 5.0))) (sqrt (+ 5.0 (sqrt 5.0))))
+        cos-phi (cos phi)
+        s (/ z (* cos-phi (cos lam)))
+        x (* cos-phi (sin lam) s)
+        y (* (sin phi) s)
+        a1p (atan2 (+ (/ (* 2.0 y) sqrt3) (/ el 3.0) (- (/ el 2.0))) dve)
+        a2p (atan2 (+ (- x (/ y sqrt3)) (/ el 3.0) (- (/ el 2.0))) dve)
+        a3p (atan2 (- (+ (/ el 3.0) (- (/ el 2.0))) x (/ y sqrt3)) dve)]
+    [(* sqrt3 (- a2p a3p)) (- (* 2.0 a1p) a2p a3p)]))
+
+(def ^:private icosa-verts
+  (let [theta (/ (atan 0.5) deg)]
+    (vec (concat [[0.0 90.0] [0.0 -90.0]]
+                 (map (fn [i]
+                        [(- (mod (+ (* i 36.0) 180.0) 360.0) 180.0)
+                         (if (odd? i) theta (- theta))])
+                      (range 10))))))
+(def ^:private icosa-faces
+  (mapv (fn [f] (mapv #(nth icosa-verts %) f))
+        [[0 3 11] [0 5 3] [0 7 5] [0 9 7] [0 11 9]
+         [2 11 3] [3 4 2] [4 3 5] [5 6 4] [6 5 7]
+         [7 8 6] [8 7 9] [9 10 8] [10 9 11] [11 2 10]
+         [1 2 4] [1 4 6] [1 6 8] [1 8 10] [1 10 2]]))
+
+(def ^:private dymaxion-net
+  (let [cents0 (mapv face-centroid icosa-faces)
+        ;; split faces 15 (at centroid), 14 and 19 (at edge
+        ;; midpoint in gnomonic), as d3 geoAirocean
+        o (nth cents0 15)
+        f14 (nth icosa-faces 14) f19 (nth icosa-faces 19)
+        gp (gnomonic-face-project [(nth cents0 14)])
+        gu (gnomonic-face-unproject [(nth cents0 14)])
+        p (gp 0 (* (first (nth f14 1)) deg) (* (second (nth f14 1)) deg))
+        q (gp 0 (* (first (nth f14 2)) deg) (* (second (nth f14 2)) deg))
+        mid-ll (gu 0 (/ (+ (first p) (first q)) 2.0)
+                   (/ (+ (second p) (second q)) 2.0))
+        mid [(/ (first mid-ll) deg) (/ (second mid-ll) deg)]
+        faces (vec (concat
+                    (map-indexed
+                     (fn [i face]
+                       (cond
+                         (= i 15) [o (nth face 1) (nth face 2)]
+                         (= i 14) [(nth face 0) mid (nth face 2)]
+                         (= i 19) [(nth face 0) mid (nth face 2)]
+                         :else face))
+                     icosa-faces)
+                    [[(nth (nth icosa-faces 15) 0) o
+                      (nth (nth icosa-faces 15) 2)]
+                     [(nth (nth icosa-faces 15) 0)
+                      (nth (nth icosa-faces 15) 1) o]
+                     [(nth f14 0) (nth f14 1) mid]
+                     [mid (nth f19 0) (nth f19 1)]]))
+        cents (vec (concat cents0
+                           [o o (nth cents0 14) (nth cents0 19)]))
+        parents [-1 0 1 11 13 6 7 1 7 8 9 10 11 12 13
+                 6 8 10 17 21 16 15 19 19]
+        normals (mapv (fn [face]
+                        (let [v (mapv cartesian face)]
+                          (mapv (fn [j]
+                                  (let [nn (cross3 (nth v j)
+                                                   (nth v (mod (inc j) 3)))
+                                        n (sqrt (dot3 nn nn))
+                                        nn (mapv #(/ % n) nn)]
+                                    (if (neg? (dot3 nn
+                                                    (nth v (mod (+ j 2) 3))))
+                                      (mapv - nn)
+                                      nn)))
+                                (range 3))))
+                      faces)
+        face-index (fn [lam phi]
+                     (let [p [(* (cos phi) (cos lam))
+                              (* (cos phi) (sin lam)) (sin phi)]]
+                       (first (reduce (fn [[bi bd] i]
+                                        (let [d (apply min
+                                                       (map #(dot3 % p)
+                                                            (nth normals i)))]
+                                          (if (> d bd) [i d] [bi bd])))
+                                      [0 -1e9] (range (count faces))))))
+        direction (fn [i]
+                    (let [clat (second (nth cents i))]
+                      (if (or (< (fabs (- clat 52.62)) 1.0)
+                              (< (fabs (+ clat 10.81)) 1.0))
+                        0.0
+                        60.0)))
+        project (fn [i lam phi]
+                  (let [c (nth cents i)
+                        [lam2 phi2] (rotate-lonlat lam phi
+                                                   (- (first c))
+                                                   (- (second c))
+                                                   (direction i))
+                        r (gray-fuller lam2 phi2)]
+                    [(first r) (- (second r))]))
+        unproject (fn [i x y]
+                    (let [c (nth cents i)]
+                      (newton-inverse-seeded
+                       (fn [lam phi] (project i lam phi))
+                       x y (* (first c) deg) (* (second c) deg))))]
+    (polyhedral-net faces parents project unproject face-index)))
+
+(def ^:private dymaxion-center
+  (let [[lam2 phi2] (rotate-lonlat (* 126.0 deg) 0.0
+                                   -83.65929 25.44458 -87.45184)]
+    ((:forward dymaxion-net) lam2 phi2)))
+
+(defn- dymaxion-forward [lam phi]
+  (let [[lam2 phi2] (rotate-lonlat lam phi
+                                   -83.65929 25.44458 -87.45184)
+        q ((:forward dymaxion-net) lam2 phi2)
+        dx (- (first q) (first dymaxion-center))
+        dy (- (second q) (second dymaxion-center))
+        ca (cos (* -60.0 deg)) sa (sin (* -60.0 deg))]
+    [(- (* ca dx) (* sa dy)) (+ (* sa dx) (* ca dy))]))
+
+(defn- dymaxion-inverse [x y]
+  (let [ca (cos (* 60.0 deg)) sa (sin (* 60.0 deg))
+        q [(+ (- (* ca x) (* sa y)) (first dymaxion-center))
+           (+ (+ (* sa x) (* ca y)) (second dymaxion-center))]
+        ll ((:inverse dymaxion-net) (first q) (second q))]
+    (when ll
+      (rotate-lonlat-inv (first ll) (second ll)
+                         -83.65929 25.44458 -87.45184))))
+
+;; --- Nicolosi globular (c. 1000, al-Biruni / Nicolosi) -------------
+;; Hemisphere projection (like Orthographic here): forward nil
+;; beyond +/-90 longitude, outline the circle radius pi/2.
+;; Forward is PROJ's nicol; inverse is d3's analytic form with a
+;; sign-aware bracket for the latitude equation.
+
+(defn- nicolosi-forward [lam phi]
+  (when (<= (fabs lam) (+ half-pi 1e-12))
+    (cond
+      (< (fabs lam) 1e-10) [0.0 phi]
+      (< (fabs phi) 1e-10) [lam 0.0]
+      (< (fabs (- (fabs lam) half-pi)) 1e-10)
+      [(* lam (cos phi)) (* half-pi (sin phi))]
+      (< (fabs (- (fabs phi) half-pi)) 1e-10) [0.0 phi]
+      :else
+      (let [tb (- (/ half-pi lam) (/ lam half-pi))
+            c (/ phi half-pi)
+            sp (sin phi)
+            d (/ (- 1.0 (* c c)) (- sp c))
+            r2 (pow (/ tb d) 2.0)
+            m (/ (- (/ (* tb sp) d) (* 0.5 tb)) (+ 1.0 r2))
+            n (/ (+ (/ sp r2) (* 0.5 d)) (+ 1.0 (/ 1.0 r2)))
+            x (sqrt (+ (* m m) (/ (pow (cos phi) 2.0) (+ 1.0 r2))))
+            x (* half-pi (+ m (if (neg? lam) (- x) x)))
+            y (sqrt (max 0.0
+                         (- (* n n)
+                            (/ (- (+ (/ (* sp sp) r2) (* d sp)) 1.0)
+                               (+ 1.0 (/ 1.0 r2))))))
+            y (* half-pi (+ n (if (neg? phi) y (- y))))]
+        [x y]))))
+
+(defn- nicolosi-inverse [x y]
+  (when (<= (+ (* x x) (* y y)) (pow (+ half-pi 1e-9) 2.0))
+    (cond
+      (and (< (fabs x) 1e-12) (< (fabs (- (fabs y) half-pi)) 1e-12))
+      [0.0 (if (pos? y) half-pi (- half-pi))]
+      (< (fabs y) 1e-15) [x 0.0]
+      :else
+      (let [xn (/ x half-pi) yn (/ y half-pi)
+            x2 (* xn xn) y2 (* yn yn) x2y2 (+ x2 y2)
+            lam (if (zero? xn)
+                  0.0
+                  (* (/ (+ (- x2y2 1.0)
+                           (sqrt (max 0.0
+                                      (+ (pow (- 1.0 x2y2) 2.0)
+                                         (* 4.0 x2)))))
+                        (* 2.0 xn))
+                     half-pi))
+            f (fn [phi]
+                (+ (* x2y2 (- (* pi (sin phi)) (* 2.0 phi)) pi)
+                   (* 4.0 phi phi (- yn (sin phi)))
+                   (* 2.0 pi phi)
+                   (- (* pi pi yn))))
+            phi (loop [lo (if (>= y 0.0) 0.0 (- half-pi))
+                       hi (if (>= y 0.0) half-pi 0.0)
+                       flo (f (if (>= y 0.0) 0.0 (- half-pi)))
+                       i 0]
+                  (if (>= i 80)
+                    (/ (+ lo hi) 2.0)
+                    (let [mid (/ (+ lo hi) 2.0)
+                          fm (f mid)]
+                      (if (= (neg? flo) (neg? fm))
+                        (recur mid hi fm (inc i))
+                        (recur lo mid flo (inc i))))))]
+        [lam phi]))))
+
+;; --- Van der Grinten I (1904) ---------------------------------------
+;; Whole world in a circle radius pi. PROJ vandg / d3 formulas.
+
+(defn- vandg-forward [lam phi]
+  (cond
+    (< (fabs phi) 1e-6) [lam 0.0]
+    :else
+    (let [sin-theta (fabs (/ phi half-pi))
+          theta (asin (clamp-unit sin-theta))]
+      (if (or (< (fabs lam) 1e-6)
+              (< (fabs (- (fabs phi) half-pi)) 1e-6))
+        [0.0 (* (if (pos? phi) 1.0 -1.0) pi (tan (/ theta 2.0)))]
+        (let [cos-theta (cos theta)
+              a (/ (fabs (- (/ pi lam) (/ lam pi))) 2.0)
+              a2 (* a a)
+              g (/ cos-theta (- (+ sin-theta cos-theta) 1.0))
+              p (* g (- (/ 2.0 sin-theta) 1.0))
+              p2 (* p p)
+              p2-a2 (+ p2 a2)
+              g-p2 (- g p2)
+              q (+ a2 g)]
+          [(* (if (pos? lam) 1.0 -1.0) pi
+              (/ (+ (* a g-p2)
+                    (sqrt (max 0.0
+                               (- (* a2 g-p2 g-p2)
+                                  (* p2-a2 (- (* g g) p2))))))
+                 p2-a2))
+           (* (if (pos? phi) 1.0 -1.0) pi
+              (/ (- (* p q)
+                    (* a (sqrt (max 0.0
+                                    (- (* (+ a2 1.0) p2-a2)
+                                       (* q q))))))
+                 p2-a2))])))))
+
+(defn- vandg-inverse [x y]
+  (when (<= (+ (* x x) (* y y)) (pow (+ pi 1e-9) 2.0))
+    (cond
+      (< (fabs y) 1e-6) [x 0.0]
+      (< (fabs x) 1e-6)
+      [0.0 (* half-pi (sin (* 2.0 (atan (/ y pi)))))]
+      :else
+      (let [xn (/ x pi) yn (/ y pi)
+            x2 (* xn xn) y2 (* yn yn) x2-y2 (+ x2 y2)
+            z (* x2-y2 x2-y2)
+            c1 (* (- (fabs yn)) (+ 1.0 x2-y2))
+            c2 (+ (- c1 (* 2.0 y2)) x2)
+            c3 (+ (- (* -2.0 c1) 1.0) (* 2.0 y2) z)
+            d (+ (/ y2 c3)
+                 (/ (- (/ (* 2.0 (pow c2 3.0)) (pow c3 3.0))
+                       (/ (* 9.0 c1 c2) (* c3 c3)))
+                    27.0))
+            a1 (/ (- c1 (/ (* c2 c2) (* 3.0 c3))) c3)
+            m1 (* 2.0 (sqrt (max 0.0 (/ (- a1) 3.0))))
+            theta1 (/ (acos (clamp-unit (/ (* 3.0 d) (* a1 m1)))) 3.0)]
+        [(* pi (/ (+ (- x2-y2 1.0)
+                     (sqrt (+ 1.0 (* 2.0 (- x2 y2)) z)))
+                  (* 2.0 xn)))
+         (* (if (pos? y) 1.0 -1.0) pi
+            (- (- (* m1 (cos (+ theta1 (/ pi 3.0)))))
+               (/ c2 (* 3.0 c3))))]))))
+
+;; --- Peirce quincuncial (1879) --------------------------------------
+;; Guyou hemisphere (elliptic integrals, d3-geo-projection ISC)
+;; folded quincuncially, rotated [-90 -90 45] so the north pole
+;; is the centre of the square and the south pole its corners.
+
+(defn- elliptic-f [phi m]
+  (cond
+    (zero? m) phi
+    (= m 1.0) (log (tan (+ (/ phi 2.0) (/ pi 4.0))))
+    :else
+    (loop [a 1.0 b (sqrt (- 1.0 m)) c (sqrt m) phi phi i 0]
+      (if (<= (fabs c) 1e-6)
+        (/ phi (* (pow 2.0 i) a))
+        (let [phi (if (not (zero? (mod phi pi)))
+                    (let [dphi (atan (/ (* b (tan phi)) a))
+                          dphi (if (neg? dphi) (+ dphi pi) dphi)]
+                      (+ phi dphi (* (long (/ phi pi)) pi)))
+                    (+ phi phi))
+              c2 (/ (+ a b) 2.0)
+              b2 (sqrt (* a b))]
+          (recur c2 b2 (/ (- c2 b2) 2.0) phi (inc i)))))))
+
+(defn- elliptic-fi [phi psi m]
+  (let [r (fabs phi) i (fabs psi) sinh-psi (sinh i)]
+    (if (pos? r)
+      (let [csc-phi (/ 1.0 (sin r))
+            cot-phi2 (/ 1.0 (pow (tan r) 2.0))
+            b (- (+ cot-phi2
+                    (* m (pow sinh-psi 2.0) (pow csc-phi 2.0))
+                    -1.0 m))
+            c (* (- m 1.0) cot-phi2)
+            cot-lambda2 (/ (+ (- b) (sqrt (- (* b b) (* 4.0 c)))) 2.0)]
+        [(* (elliptic-f (atan (/ 1.0 (sqrt cot-lambda2))) m)
+            (if (pos? phi) 1.0 -1.0))
+         (* (elliptic-f (atan (sqrt (max 0.0
+                                         (/ (- (/ cot-lambda2 cot-phi2)
+                                               1.0)
+                                            m))))
+                        (- 1.0 m))
+            (cond (pos? psi) 1.0 (neg? psi) -1.0 :else 0.0))])
+      [0.0 (* (elliptic-f (atan sinh-psi) (- 1.0 m))
+              (cond (pos? psi) 1.0 (neg? psi) -1.0 :else 0.0))])))
+
+(defn- elliptic-j [u m]
+  (cond
+    (< m 1e-6)
+    (let [t (sin u) b (cos u) ai (/ (* m (- u (* t b))) 4.0)]
+      [(- t (* ai b)) (+ b (* ai t)) (- 1.0 (/ (* m t t) 2.0)) (- u ai)])
+    (>= m (- 1.0 1e-6))
+    (let [ai (/ (- 1.0 m) 4.0) b (cosh u) t (tanh u)
+          phi (/ 1.0 b) twon (* b (sinh u))]
+      [(+ t (/ (* ai (- twon u)) (* b b)))
+       (- phi (* ai t phi (- twon u)))
+       (+ phi (* ai t phi (+ twon u)))
+       (+ (- (* 2.0 (atan (exp u))) half-pi)
+          (/ (* ai (- twon u)) b))])
+    :else
+    (let [[a c b twon i]
+          (loop [a [1.0] c [(sqrt m)] b (sqrt (- 1.0 m)) twon 1.0 i 0]
+            (if (and (> (fabs (/ (nth c i) (nth a i))) 1e-6) (< i 8))
+              (let [ai (nth a i)]
+                (recur (conj a (/ (+ ai b) 2.0))
+                       (conj c (/ (- ai b) 2.0))
+                       (sqrt (* ai b)) (* twon 2.0) (inc i)))
+              [a c b twon i]))
+          phi (loop [phi (* twon (nth a i) u) i i b 0.0]
+                (if (zero? i)
+                  [phi b]
+                  (let [t (/ (* (nth c i) (sin phi)) (nth a i))]
+                    (recur (/ (+ (asin (clamp-unit t)) phi) 2.0)
+                           (dec i) phi))))
+          [phi b] phi]
+      [(sin phi) (cos phi) (/ (cos phi) (cos (- phi b))) phi])))
+
+(defn- elliptic-ji [u v m]
+  (cond
+    (zero? u)
+    (let [b (elliptic-j v (- 1.0 m))]
+      [[0.0 (/ (nth b 0) (nth b 1))]
+       [(/ 1.0 (nth b 1)) 0.0]
+       [(/ (nth b 2) (nth b 1)) 0.0]])
+    (zero? v)
+    (let [a (elliptic-j u m)]
+      [[(nth a 0) 0.0] [(nth a 1) 0.0] [(nth a 2) 0.0]])
+    :else
+    (let [a (elliptic-j u m) b (elliptic-j v (- 1.0 m))
+          c (+ (pow (nth b 1) 2.0)
+               (* m (pow (nth a 0) 2.0) (pow (nth b 0) 2.0)))]
+      [[(/ (* (nth a 0) (nth b 2)) c)
+        (/ (* (nth a 1) (nth a 2) (nth b 0) (nth b 1)) c)]
+       [(/ (* (nth a 1) (nth b 1)) c)
+        (/ (- (* (nth a 0) (nth a 2) (nth b 0) (nth b 2))) c)]
+       [(/ (* (nth a 2) (nth b 1) (nth b 2)) c)
+        (/ (- (* m (nth a 0) (nth a 1) (nth b 0))) c)]])))
+
+(def ^:private guyou-kk
+  (let [k_ (/ (- sqrt2 1.0) (+ sqrt2 1.0))]
+    (sqrt (- 1.0 (* k_ k_)))))
+(def ^:private guyou-big-k
+  (elliptic-f half-pi (* guyou-kk guyou-kk)))
+
+(defn- guyou [lam phi]
+  (let [k_ (/ (- sqrt2 1.0) (+ sqrt2 1.0))
+        f -1.0
+        psi (log (tan (+ (/ pi 4.0) (/ (fabs phi) 2.0))))
+        r (/ (exp (* f psi)) (sqrt k_))
+        x (* r (cos (* f lam))) y (* r (sin (* f lam)))
+        x2 (* x x) y1 (+ y 1.0) t (- 1.0 x2 (* y y))
+        at [(* 0.5 (- (if (>= x 0.0) half-pi (- half-pi))
+                      (atan2 t (* 2.0 x))))
+            (+ (* -0.25 (log (+ (* t t) (* 4.0 x2))))
+               (* 0.5 (log (+ (* y1 y1) x2))))]
+        tt (elliptic-fi (first at) (second at) (* guyou-kk guyou-kk))]
+    [(- (second tt))
+     (* (if (>= phi 0.0) 1.0 -1.0)
+        (- (* 0.5 guyou-big-k) (first tt)))]))
+
+(defn- guyou-inverse [x y]
+  (let [k_ (/ (- sqrt2 1.0) (+ sqrt2 1.0))
+        f -1.0
+        j (elliptic-ji (- (* 0.5 guyou-big-k) y) (- x)
+                       (* guyou-kk guyou-kk))
+        a (nth j 0) b (nth j 1)
+        den (+ (pow (first b) 2.0) (pow (second b) 2.0))
+        tn [(/ (+ (* (first a) (first b)) (* (second a) (second b))) den)
+            (/ (- (* (second a) (first b)) (* (first a) (second b))) den)]
+        lam (/ (atan2 (second tn) (first tn)) f)]
+    [lam
+     (- (* 2.0 (atan (exp (* (/ 0.5 f)
+                             (log (+ (* k_ (pow (first tn) 2.0))
+                                     (* k_ (pow (second tn) 2.0))))))))
+        half-pi)]))
+
+(def ^:private quincuncial-dx
+  (- (first (guyou half-pi 0.0)) (first (guyou (- half-pi) 0.0))))
+
+(defn- peirce-raw [lam phi]
+  (let [t (< (fabs lam) half-pi)
+        p (guyou (cond t lam (pos? lam) (- lam pi) :else (+ lam pi)) phi)
+        x (/ (- (first p) (second p)) sqrt2)
+        y (/ (+ (first p) (second p)) sqrt2)]
+    (if t
+      [x y]
+      (let [d (/ quincuncial-dx sqrt2)
+            s (if (not= (pos? x) (pos? y)) -1.0 1.0)]
+        [(- (* s x) (* (if (pos? y) 1.0 -1.0) d))
+         (- (* s y) (* (if (pos? x) 1.0 -1.0) d))]))))
+
+(defn- peirce-raw-inverse [x0 y0]
+  (let [x (/ (+ x0 y0) sqrt2) y (/ (- y0 x0) sqrt2)
+        t (and (< (fabs x) (* 0.5 quincuncial-dx))
+               (< (fabs y) (* 0.5 quincuncial-dx)))
+        [x y] (if t
+                [x y]
+                (let [d (/ quincuncial-dx sqrt2)
+                      s (if (not= (pos? x) (pos? y)) -1.0 1.0)
+                      x1 (+ (* (- s) x0) (* (if (pos? y) 1.0 -1.0) d))
+                      y1 (+ (* (- s) y0) (* (if (pos? x) 1.0 -1.0) d))]
+                  [(/ (- (- x1) y1) sqrt2) (/ (- x1 y1) sqrt2)]))
+        p (guyou-inverse x y)]
+    (if t
+      p
+      [(+ (first p) (if (pos? x) pi (- pi))) (second p)])))
+
+(defn- peirce-forward [lam phi]
+  (let [[lam2 phi2] (rotate-lonlat lam phi -90.0 -90.0 45.0)
+        q (peirce-raw lam2 phi2)]
+    [(first q) (- (second q))]))
+
+(defn- peirce-inverse [x y]
+  (when (and (<= (fabs x) 2.2380661157) (<= (fabs y) 2.2380661157))
+    (let [ll (peirce-raw-inverse x (- y))]
+      (rotate-lonlat-inv (first ll) (second ll) -90.0 -90.0 45.0))))
+
+;; --- HEALPix (1997, Gorski et al.) ----------------------------------
+;; Hybrid: cylindrical equal-area equatorial belt, Collignon polar
+;; caps, H = 4 lobes (d3 geoHealpix). Frame [-2 2] x [-1 1].
+
+(defn- collignon-raw [lam phi]
+  (let [alpha (sqrt (max 0.0 (- 1.0 (sin phi))))]
+    [(* (/ 2.0 (sqrt pi)) lam alpha) (* (sqrt pi) (- 1.0 alpha))]))
+
+(defn- collignon-raw-inverse [x y]
+  (let [l (pow (- (/ y (sqrt pi)) 1.0) 2.0)]
+    [(if (pos? l) (/ (* x (sqrt (/ pi l))) 2.0) 0.0)
+     (asin (clamp-unit (- 1.0 l)))]))
+
+(def ^:private healpix-phi0 (asin (/ 2.0 3.0)))
+(def ^:private healpix-consts
+  (let [dx (- (first (collignon-raw pi healpix-phi0))
+              (first (collignon-raw (- pi) healpix-phi0)))
+        y0 (sin healpix-phi0)
+        y1 (second (collignon-raw 0.0 healpix-phi0))
+        dy1 (- (sqrt pi) y1)]
+    {:dx dx :y0 y0 :y1 y1 :dy1 dy1
+     :k (/ (* 2.0 pi) 4.0) :w (/ 4.0 (* 2.0 pi))
+     :h (+ y0 (/ (* dy1 dy1 4.0) (* 2.0 pi)))}))
+
+(defn- healpix-forward [lam phi]
+  (let [dx (:dx healpix-consts) y0 (:y0 healpix-consts) y1 (:y1 healpix-consts) dy1 (:dy1 healpix-consts) k (:k healpix-consts) w (:w healpix-consts) h (:h healpix-consts)]
+    (if (> (fabs phi) healpix-phi0)
+      (let [i (min 3 (max 0 (long (floor (/ (+ lam pi) k)))))
+            lam2 (+ lam (* pi (/ 3.0 4.0)) (- (* i k)))
+            p (collignon-raw lam2 (fabs phi))
+            x (+ (- (* (first p) (/ (* 2.0 pi) dx))
+                    (* (* 2.0 pi) (/ 3.0 8.0)))
+                 (* i (/ (* 2.0 pi) 4.0)))
+            y (+ y0 (* (- (second p) y1) (/ (* 4.0 dy1) (* 2.0 pi))))
+            y (if (neg? phi) (- y) y)]
+        [(* x w) (/ y h)])
+      [(* lam w) (/ (sin phi) h)])))
+
+(defn- healpix-inverse [x y]
+  (let [{:keys [dx y0 y1 dy1 k w h]} healpix-consts
+        x (/ x w) y (* y h)]
+    (if (> (fabs y) y0)
+      (let [i (min 3 (max 0 (long (floor (/ (+ x pi) k)))))
+            x2 (* (+ x (* pi (/ 3.0 4.0)) (- (* i k)))
+                  (/ dx (* 2.0 pi)))
+            p (collignon-raw-inverse
+               x2 (+ (* 0.25 (- (fabs y) y0) (/ (* 2.0 pi) dy1)) y1))]
+        [(- (first p) (- (* pi (/ 3.0 4.0)) (* i k)))
+         (if (neg? y) (- (second p)) (second p))])
+      [x (asin (clamp-unit y))])))
+
+;; --- Generic interrupted lobes --------------------------------------
+;; Lobe centres are data: [[north lobes] [south lobes]], each lobe
+;; [[lon0 phi0] [centre +/-90] [lon2 phi2]] degrees (d3 interrupt,
+;; ISC). Any raw projection + lobe table gives an interrupted
+;; variant; Boggs and Sinu-Mollweide below are the standard tables.
+
+(defn- interrupted [raw raw-inverse lobes-deg]
+  (let [lobes (mapv (fn [hemi]
+                      (mapv (fn [lobe]
+                              (mapv (fn [[lon lat]]
+                                      [(* lon deg) (* lat deg)])
+                                    lobe))
+                            hemi))
+                    lobes-deg)
+        bounds (mapv (fn [hemi]
+                       (mapv (fn [l]
+                               (let [x0 (first (raw (first (nth l 0))
+                                                    (second (nth l 0))))
+                                     x1 (first (raw (first (nth l 2))
+                                                    (second (nth l 2))))
+                                     y0 (second (raw (first (nth l 1))
+                                                     (second (nth l 0))))
+                                     y1 (second (raw (first (nth l 1))
+                                                     (second (nth l 1))))]
+                                 [[x0 (min y0 y1)] [x1 (max y0 y1)]]))
+                             hemi))
+                     lobes)
+        forward (fn [lam phi]
+                  (let [sign (if (neg? phi) -1.0 1.0)
+                        lobe (nth lobes (if (neg? phi) 1 0))
+                        i (loop [i 0]
+                            (if (and (< i (dec (count lobe)))
+                                     (> lam (first (nth (nth lobe i) 2))))
+                              (recur (inc i))
+                              i))
+                        centre (first (nth (nth lobe i) 1))
+                        p (raw (- lam centre) phi)
+                        offset (first
+                                (raw centre
+                                     (if (> (* sign phi)
+                                            (* sign
+                                               (second
+                                                (nth (nth lobe i) 0))))
+                                       (second (nth (nth lobe i) 0))
+                                       phi)))]
+                    [(+ (first p) offset) (second p)]))]
+    {:forward forward
+     :inverse
+     (fn [x y]
+       (let [bound (nth bounds (if (neg? y) 1 0))
+             lobe (nth lobes (if (neg? y) 1 0))]
+         (loop [i 0]
+           (when (< i (count bound))
+             (let [b (nth bound i)]
+               (if (and (<= (first (nth b 0)) x) (< x (first (nth b 1)))
+                        (<= (second (nth b 0)) y)
+                        (< y (second (nth b 1))))
+                 (let [centre (first (nth (nth lobe i) 1))
+                       p (raw-inverse
+                          (- x (first (raw centre 0.0))) y)]
+                   (let [ll (when p
+                              [(+ (first p) centre) (second p)])
+                         q (when ll
+                             (forward (first ll) (second ll)))]
+                     (if (and q (< (fabs (- (first q) x)) 1e-6)
+                              (< (fabs (- (second q) y)) 1e-6))
+                       ll
+                       (recur (inc i)))))
+                 (recur (inc i))))))))}))
+
+(defn- boggs-raw [lam phi]
+  (let [theta (bracketed-newton
+               (fn [th] (+ (* 2.0 th) (sin (* 2.0 th))))
+               (fn [th] (+ 2.0 (* 2.0 (cos (* 2.0 th)))))
+               (* pi (sin phi)) phi)
+        k 2.00276 w 1.11072]
+    [(/ (* k lam) (+ (/ 1.0 (cos phi)) (/ w (cos theta))))
+     (/ (+ phi (* sqrt2 (sin theta))) k)]))
+
+(defn- boggs-raw-inverse [x y]
+  (let [k 2.00276 w 1.11072
+        ky (* k y)
+        theta (loop [theta (if (neg? y) (- (/ pi 4.0)) (/ pi 4.0))
+                     i 0]
+                (let [phi (- ky (* sqrt2 (sin theta)))
+                      delta (/ (- (+ (sin (* 2.0 theta)) (* 2.0 theta))
+                                  (* pi (sin phi)))
+                               (+ (* 2.0 (cos (* 2.0 theta))) 2.0
+                                  (* pi (cos phi) sqrt2 (cos theta))))]
+                  (if (or (< (fabs delta) 1e-6) (>= i 25))
+                    (- theta delta)
+                    (recur (- theta delta) (inc i)))))
+        phi (- ky (* sqrt2 (sin theta)))]
+    [(/ (* x (+ (/ 1.0 (cos phi)) (/ w (cos theta)))) k) phi]))
+
+(def ^:private boggs-interrupted
+  (interrupted boggs-raw boggs-raw-inverse
+               [[[[-180.0 0.0] [-100.0 90.0] [-40.0 0.0]]
+                 [[-40.0 0.0] [30.0 90.0] [180.0 0.0]]]
+                [[[-180.0 0.0] [-160.0 -90.0] [-100.0 0.0]]
+                 [[-100.0 0.0] [-60.0 -90.0] [-20.0 0.0]]
+                 [[-20.0 0.0] [20.0 -90.0] [80.0 0.0]]
+                 [[80.0 0.0] [140.0 -90.0] [180.0 0.0]]]]))
+
+(def ^:private sinu-mollweide-phi 0.7109889596207567)
+(def ^:private sinu-mollweide-y 0.0528035274542)
+
+(defn- sinu-mollweide-raw [lam phi]
+  (if (> phi (- sinu-mollweide-phi))
+    (let [p (mollweide-forward lam phi)]
+      [(first p) (+ (second p) sinu-mollweide-y)])
+    [(* lam (cos phi)) phi]))
+
+(defn- sinu-mollweide-raw-inverse [x y]
+  (if (> y (- sinu-mollweide-phi))
+    (let [yy (- y sinu-mollweide-y)]
+      (when (<= (fabs yy) (* sqrt2 1.000000000001))
+        (let [theta (asin (clamp-unit (/ yy sqrt2)))
+              s (/ (+ (* 2.0 theta) (sin (* 2.0 theta))) pi)]
+          (when (<= (fabs s) 1.000000000001)
+            [(if (> (fabs (cos theta)) 1e-12)
+               (/ (* pi x) (* 2.0 sqrt2 (cos theta)))
+               0.0)
+             (asin (clamp-unit s))]))))
+    (when (<= (fabs y) half-pi)
+      [(if (> (fabs (cos y)) 1e-12) (/ x (cos y)) 0.0) y])))
+
+(def ^:private sinu-mollweide-interrupted
+  (interrupted sinu-mollweide-raw sinu-mollweide-raw-inverse
+               [[[[-180.0 35.0] [-30.0 90.0] [0.0 35.0]]
+                 [[0.0 35.0] [30.0 90.0] [180.0 35.0]]]
+                [[[-180.0 -10.0] [-102.0 -90.0] [-65.0 -10.0]]
+                 [[-65.0 -10.0] [5.0 -90.0] [77.0 -10.0]]
+                 [[77.0 -10.0] [103.0 -90.0] [180.0 -10.0]]]]))
+
+;; Sinu-Mollweide (Philbrick 1953), interrupted, in d3's oblique
+;; presentation rotate [-20 -55]. Inverse is damped Newton on the
+;; interrupted forward (d3 uses solve2d here for the same reason:
+;; lobe offsets are latitude-dependent).
+(defn- sinu-mollweide-forward [lam phi]
+  (let [[lam2 phi2] (rotate-lonlat lam phi -20.0 -55.0 0.0)]
+    ((:forward sinu-mollweide-interrupted) lam2 phi2)))
+
+(defn- sinu-mollweide-inverse [x y]
+  (let [seed (sinu-mollweide-raw-inverse x y)
+        ll (or (when seed
+                 (newton-inverse-seeded
+                  (:forward sinu-mollweide-interrupted)
+                  x y (first seed) (second seed)))
+               (newton-inverse-seeded
+                (:forward sinu-mollweide-interrupted)
+                x y (clamp x (- pi) pi) (clamp y (- half-pi) half-pi)))]
+    (when ll
+      (rotate-lonlat-inv (first ll) (second ll) -20.0 -55.0 0.0))))
+
 (def ^:private polyhedral
   [{:id :waterman-butterfly :name "Waterman Butterfly"
     :family "Polyhedral"
     :extent [-4.018496949512874 4.018496949512874
              -2.2553754589562875 2.2553754589562875]
     :forward waterman-forward
-    :inverse waterman-inverse}])
+    :inverse waterman-inverse}
+   {:id :cahill-butterfly :name "Cahill Butterfly"
+    :family "Polyhedral"
+    :extent [-4.242640687119286 4.242640687119286
+             -2.449489742783178 2.449489742783178]
+    :forward cahill-butterfly-forward
+    :inverse cahill-butterfly-inverse}
+   {:id :cahill-keyes :name "Cahill-Keyes"
+    :family "Polyhedral"
+    :extent [-2.0 2.0 -0.7846190158287012 0.7846190158287012]
+    :forward cahill-keyes-forward
+    :inverse cahill-keyes-inverse}
+   {:id :dymaxion :name "Dymaxion"
+    :family "Polyhedral"
+    :extent [-5.31 15.74 -2.84 7.19]
+    :forward dymaxion-forward
+    :inverse dymaxion-inverse}
+   {:id :nicolosi :name "Nicolosi Globular"
+    :family "Polyconic"
+    :extent [(- half-pi) half-pi (- half-pi) half-pi]
+    :forward nicolosi-forward
+    :inverse nicolosi-inverse}
+   {:id :van-der-grinten :name "Van der Grinten"
+    :family "Pseudoazimuthal"
+    :extent [(- pi) pi (- pi) pi]
+    :forward vandg-forward
+    :inverse vandg-inverse}
+   {:id :peirce-quincuncial :name "Peirce Quincuncial"
+    :family "Azimuthal"
+    :extent [-2.2380661156878716 2.2380661156878716
+             -2.2380661156878716 2.2380661156878716]
+    :forward peirce-forward
+    :inverse peirce-inverse}
+   {:id :healpix :name "HEALPix"
+    :family "Pseudocylindrical"
+    :extent [-2.0 2.0 -1.0 1.0]
+    :forward healpix-forward
+    :inverse healpix-inverse}
+   {:id :boggs :name "Boggs Eumorphic"
+    :family "Interrupted"
+    :extent [-2.9809051427 2.9809051427
+             -1.4904481262 1.4904481262]
+    :forward (:forward boggs-interrupted)
+    :inverse (:inverse boggs-interrupted)}
+   {:id :sinu-mollweide :name "Sinu-Mollweide"
+    :family "Interrupted"
+    :extent [-2.85 2.85 -1.59 1.49]
+    :forward sinu-mollweide-forward
+    :inverse sinu-mollweide-inverse}])
 
 (def registry
   (vec (concat cylindrical pseudocylindrical pseudoazimuthal
