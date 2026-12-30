@@ -205,19 +205,27 @@
                     ;; (or all invalid), leaving the bilinear warp
                     ;; painting across the cut (or missing the tip)
                     ;; with no mixed-validity signal at the nodes.
-                    ;; 3x3 interior samples: 5x5 measured 24s for a
-                    ;; 2048px Mollweide convert (205k inverse evals
-                    ;; in sampling alone) and GUI startup >120s.
-                    interior (for [fx [0.25 0.5 0.75]
-                                   fy [0.25 0.5 0.75]]
+                    ;; 5x5 interior samples only for families with
+                    ;; horizon/cuts (azimuthal, polyhedral,
+                    ;; interrupted, polyconic): everywhere measured
+                    ;; 24s for a 2048px Mollweide convert (205k
+                    ;; inverse evals in sampling) and GUI startup
+                    ;; >120s; 3x3 broke gnomonic (mean diff 5.9).
+                    interior (if (contains? #{"Azimuthal" "Polyhedral"
+                                               "Interrupted" "Polyconic"}
+                                            (:family (:dst-proj ctx)))
+                               (for [fx [0.125 0.375 0.5 0.625 0.875]
+                                     fy [0.125 0.375 0.5 0.625 0.875]]
                                (pixel-uv
                                 ctx
                                 (long (round (* (+ gx fx) step-x)))
                                 (+ y0 (long (round
                                              (* (+ gy fy) step-y))))))
+                               [])
                     samples (concat corners interior)
                     n (count (filter identity samples))]
-                (when (or (and (pos? n) (< n 13)) (seam? samples)
+                (when (or (and (pos? n) (< n (count samples)))
+                          (seam? samples)
                           )
                   (loop [py (+ y0 (long (floor (* gy step-y))))]
                     (when (< py (min y1 (+ y0 (long (ceil (* (inc gy) step-y))))))

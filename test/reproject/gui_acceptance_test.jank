@@ -47,6 +47,7 @@
       (assert-label! "Converted Mercator -> Robinson (1280x649)")
       (assert-label! "Projection gallery")
       (assert-label! "Mollweide thumbnail")
+      (check! (td/scroll-to-item! "Mollweide") "scroll Mollweide")
       (click! "Mollweide")
       (assert-label! "After: Mollweide")
       (assert-label! "Converted Mercator -> Mollweide (1280x640)")
