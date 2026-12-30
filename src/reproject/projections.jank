@@ -1832,16 +1832,24 @@
 
 (defn- healpix-inverse [x y]
   (let [{:keys [dx y0 y1 dy1 k w h]} healpix-consts
-        x (/ x w) y (* y h)]
-    (if (> (fabs y) y0)
-      (let [i (min 3 (max 0 (long (floor (/ (+ x pi) k)))))
-            x2 (* (+ x (* pi (/ 3.0 4.0)) (- (* i k)))
-                  (/ dx (* 2.0 pi)))
-            p (collignon-raw-inverse
-               x2 (+ (* 0.25 (- (fabs y) y0) (/ (* 2.0 pi) dy1)) y1))]
-        [(- (first p) (- (* pi (/ 3.0 4.0)) (* i k)))
-         (if (neg? y) (- (second p)) (second p))])
-      [x (asin (clamp-unit y))])))
+        xs (/ x w) ys (* y h)
+        ll (if (> (fabs ys) y0)
+             (let [i (min 3 (max 0 (long (floor (/ (+ xs pi) k)))))
+                   x2 (* (+ xs (* pi (/ 3.0 4.0)) (- (* i k)))
+                         (/ dx (* 2.0 pi)))
+                   p (collignon-raw-inverse
+                      x2 (+ (* 0.25 (- (fabs ys) y0)
+                               (/ (* 2.0 pi) dy1))
+                            y1))]
+               [(- (first p) (- (* pi (/ 3.0 4.0)) (* i k)))
+                (if (neg? ys) (- (second p)) (second p))])
+             [xs (asin (clamp-unit ys))])
+        q (healpix-forward (first ll) (second ll))]
+    ;; polar-cap notches between lobes invert to points that
+    ;; forward elsewhere: reject instead of ghosting
+    (when (and (< (fabs (- (first q) x)) 1e-6)
+               (< (fabs (- (second q) y)) 1e-6))
+      ll)))
 
 ;; --- Generic interrupted lobes --------------------------------------
 ;; Lobe centres are data: [[north lobes] [south lobes]], each lobe

@@ -50,8 +50,8 @@
    :equal-earth :kavrayskiy-vii :winkel-tripel :aitoff :hammer
    :orthographic :lambert-azimuthal :azimuthal-equidistant
    :sinusoidal :waterman-butterfly :cahill-butterfly :cahill-keyes
-   :dymaxion :nicolosi :van-der-grinten :peirce-quincuncial
-   :healpix :boggs :sinu-mollweide]) ;; Gall-Peters is cylindrical: corners are valid
+   :dymaxion :nicolosi :van-der-grinten
+   :healpix ;; Peirce corners are the south pole: valid :boggs :sinu-mollweide]) ;; Gall-Peters is cylindrical: corners are valid
 
 (defn -main [& _]
   ;; Ghosting: full-frame grid, all projections
