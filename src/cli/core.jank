@@ -2,7 +2,7 @@
   "projection-converter CLI:
      list
      convert <in> <out.png> [source-id] [target-id] [lat-extent-deg]
-             [--graticule] [--exact] [--authalic]
+             [--graticule] [--exact]
      bench [width] [out.png] [--exact]
      bench-compare [width]
      checks
@@ -97,15 +97,13 @@ static inline double cli_now_s() {
       "convert"
       (let [src (find-proj c (proj/by-id :mercator))
             dst (find-proj d (proj/by-id :robinson))
-            phi-max (if (and e (not (contains? #{"--graticule" "--exact" "--authalic"} e)))
+            phi-max (if (and e (not (contains? #{"--graticule" "--exact"} e)))
                       (stod e) 80.0)
             grat? (boolean (some #(= "--graticule" %) args))
             warp (if (some #(= "--exact" %) args) :exact :grid)
-            authalic? (boolean (some #(= "--authalic" %) args))
             [tag w h] (convert/convert-file!
                        a b src dst {:phi-max-deg phi-max
-                                    :graticule? grat? :warp warp
-                                    :authalic? authalic?})]
+                                    :graticule? grat? :warp warp})]
         (if (= tag :ok)
           (println "wrote" b (str w "x" h)
                    (str "(" (:name src) " -> " (:name dst) ")"))
@@ -163,4 +161,4 @@ static inline double cli_now_s() {
       "checks" (checks)
       (println "usage: list | bench [width] [out.png] [--exact] | bench-compare [width]"
                "| convert <in> <out.png> [source-id] [target-id] [lat-extent-deg]"
-               "[--graticule] [--exact] [--authalic] | checks"))))
+               "[--graticule] [--exact] | checks"))))
