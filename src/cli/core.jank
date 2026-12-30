@@ -165,6 +165,43 @@ static inline double cli_now_s() {
     (println "warp checks passed:" (count proj/registry)
              "targets + 45 seam/polar pairs at 256 wide")))
 
+(defn layer-checks
+  "Drawing layer: a spherical stroke stamps into two different
+   target projections (synced views), and base-off renders
+   overlays on transparency (alpha presence drops vs base on)."
+  []
+  (let [src (img-create 512 256)
+        stroke {:color (+ (* 220 16777216) (* 30 65536) (* 30 256) 255)
+                :radius-deg 2.0
+                :points [[(* -40.0 proj/deg) (* 10.0 proj/deg)]
+                         [(* 0.0 proj/deg) (* 25.0 proj/deg)]
+                         [(* 40.0 proj/deg) (* 10.0 proj/deg)]]}]
+    (img-fill src)
+    (doseq [dst-id [:robinson :orthographic :waterman-butterfly]]
+      (let [dst (proj/by-id dst-id)
+            plain (convert/convert! src (proj/by-id :mercator) dst
+                                    {:phi-max-deg 80.0 :width 320})
+            drawn (convert/convert! src (proj/by-id :mercator) dst
+                                    {:phi-max-deg 80.0 :width 320
+                                     :strokes [stroke]})]
+        (when-not (> (diff-mean plain drawn) 0.05)
+          (throw (ex-info (str "drawing stroke missing in "
+                               dst-id) {})))
+        (img-release plain) (img-release drawn)))
+    (let [dst (proj/by-id :robinson)
+          base (convert/convert! src (proj/by-id :mercator) dst
+                                 {:phi-max-deg 80.0 :width 320})
+          nobase (convert/convert! src (proj/by-id :mercator) dst
+                                   {:phi-max-deg 80.0 :width 320
+                                    :base? false :graticule? true
+                                    :strokes [stroke]})]
+      (when-not (> (diff-alpha base nobase) 1000)
+        (throw (ex-info "base-off layer still opaque" {})))
+      (img-release base) (img-release nobase))
+    (img-release src)
+    (println "layer checks passed: drawing stamps 3 projections,"
+             "base-off transparent")))
+
 (defn- find-proj [id-str fallback]
   (if id-str
     (or (proj/by-id (keyword id-str))
@@ -247,7 +284,7 @@ static inline double cli_now_s() {
                 (img-release grid)))
             (img-release exact)))
         (img-release src))
-      "checks" (do (checks) (warp-checks))
+      "checks" (do (checks) (warp-checks) (layer-checks))
       ;; Reference/round-trip only: per-OS smoke jobs verify the
       ;; shipped binary runs its math on that OS; the expensive
       ;; grid-vs-exact warp checks run once in the build job.

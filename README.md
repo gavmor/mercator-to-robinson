@@ -1,6 +1,6 @@
 # projection-converter
 
-Convert a world map image between standard map projections, easily: load, pick, save PNG. A [cljn-cosmo](https://github.com/gavmor/cljn-cosmo) kit app (kit 0.5.4, `:media/image` + `:ui/file-dialog` capabilities); GUI and CLI are Cosmopolitan APE binaries for Linux/macOS/Windows. It began as a Mercator→Robinson converter.
+Convert a world map image between standard map projections, easily: load, pick, save PNG. A [cljn-cosmo](https://github.com/gavmor/cljn-cosmo) kit app (kit 0.5.5, `:media/image` + `:ui/file-dialog` capabilities); GUI and CLI are Cosmopolitan APE binaries for Linux/macOS/Windows. It began as a Mercator→Robinson converter.
 
 ![GUI: before/after previews and the projection thumbnail gallery](docs/screenshots/gui.png)
 
@@ -24,7 +24,9 @@ The Tissot overlay stamps true 5°-radius small circles (centres every 30°, lat
 
 ## Use
 
-GUI: `projection-converter.com` — the bundled sample loads automatically with a thumbnail gallery generated from it; click any thumbnail to convert into that projection. Drag and drop an image onto the window, or enter a path and **Load**. Source/target combos, **Swap**, Mercator latitude-extent and output-width sliders, optional 15° graticule and Tissot indicatrix overlays, large before/after previews, **Save PNG**.
+GUI: `projection-converter.com` — the bundled sample loads automatically with a thumbnail gallery generated from it; click any thumbnail to convert view A into that projection. Drag and drop an image onto the window, or enter a path and **Load**. Source and two synced target views (A and B) with combos, **Swap**, Mercator latitude-extent and output-width sliders, **Save PNG** / **Save view B PNG**.
+
+Layers, bottom to top: base map, 15° graticule, Tissot indicatrix, drawing — each toggleable. Draw with the brush (color picker + palette, angular radius slider) or eraser directly on view A or B; strokes are stored as spherical lon/lat polylines, so a stroke drawn in one projection appears in the other view instantly, survives changing either view's projection, and exports composited at full resolution. Undo/redo/clear included.
 
 CLI: `projection-converter-cli.com list`, `convert <in> <out.png> [source-id] [target-id] [lat-extent-deg] [--graticule] [--tissot] [--authalic]` (defaults mercator → robinson, extent 80), `checks` (reference/round-trip plus grid-vs-exact warp checks; runs once in the CI build job), `checks-quick` (reference/round-trip only; per-OS smoke jobs).
 

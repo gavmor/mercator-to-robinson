@@ -1,0 +1,46 @@
+(ns reproject.drawing
+  "Drawing layer model: strokes stored as spherical lon/lat
+   polylines, so a stroke drawn on one projection reprojects
+   into every other view and exports at full resolution.
+   A stroke is {:color packed-rgba :radius-deg r
+                :points [[lam phi] ...]} with lam/phi in radians.
+   Pure functions only; stamping lives in reproject.convert."
+  (:include "cmath")
+  (:refer-global :rename {std.fabs fabs std.cos cos std.sin sin
+                          std.acos acos}))
+
+(def palette
+  "Brush colours: [name packed-rgba r g b] (r/g/b 0..1 for UI)."
+  [["Red"    (+ (* 220 16777216) (* 30 65536) (* 30 256) 255) 0.86 0.12 0.12]
+   ["Blue"   (+ (* 30 16777216) (* 80 65536) (* 220 256) 255) 0.12 0.31 0.86]
+   ["Green"  (+ (* 20 16777216) (* 160 65536) (* 60 256) 255) 0.08 0.63 0.24]
+   ["Black"  (+ (* 10 16777216) (* 10 65536) (* 10 256) 255) 0.04 0.04 0.04]
+   ["White"  (+ (* 255 16777216) (* 255 65536) (* 255 256) 255) 1.0 1.0 1.0]
+   ["Yellow" (+ (* 250 16777216) (* 200 65536) (* 20 256) 255) 0.98 0.78 0.08]
+   ["Magenta" (+ (* 220 16777216) (* 0 65536) (* 160 256) 255) 0.86 0.0 0.63]])
+
+(defn angular-distance
+  "Great-circle distance in radians between [lam phi] points."
+  [[lam1 phi1] [lam2 phi2]]
+  (let [c (+ (* (sin phi1) (sin phi2))
+             (* (cos phi1) (cos phi2) (cos (- lam1 lam2))))]
+    (acos (min 1.0 (max -1.0 c)))))
+
+(defn add-point
+  "Append point to stroke points unless closer than min-dist
+   radians to the last point (pointer sampling decimation)."
+  [points pt min-dist]
+  (if (and (seq points)
+           (< (angular-distance (last points) pt) min-dist))
+    points
+    (conj (vec points) pt)))
+
+(defn erase-at
+  "Remove strokes with any point within radius radians of pt.
+   Returns [kept-strokes removed-count]."
+  [strokes pt radius]
+  (let [kept (filterv (fn [s]
+                        (not-any? #(< (angular-distance % pt) radius)
+                                  (:points s)))
+                      strokes)]
+    [kept (- (count strokes) (count kept))]))

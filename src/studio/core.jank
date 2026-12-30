@@ -3,16 +3,24 @@
    registered projection (path, bundled sample, or drag-and-drop),
    pick source/target from combos or the thumbnail gallery
    (generated live from the loaded map), convert by inverse
-   sampling, compare before/after, save PNG. Optional 15-degree
-   graticule and/or Tissot indicatrix overlays baked into the
-   output."
+   sampling, compare before/after, save PNG.
+
+   Layers (bottom to top): base map, 15-degree graticule, Tissot
+   indicatrix, drawing. Two synced target views (A and B) show
+   the same layer stack in different projections; drawing on
+   either view stores spherical lon/lat strokes, so the stroke
+   appears in the other view instantly (live draw-list overlay
+   while dragging, baked into both previews on release) and
+   exports composited at full resolution."
   (:require [clojure.string :as str]
             [reproject.projections :as proj]
             [reproject.convert :as convert]
+            [reproject.drawing :as drawing]
             [kit.diag :as diag]
             [kit.file-dialog :as file-dialog])
   (:include "plot_bridge.hpp")
   (:include "image_bridge.hpp")
+  (:include "cmath")
   (:refer-global :rename {ui.set_light_style set-light-style!
                           ui.viewport_width viewport-w
                           ui.viewport_height viewport-h
@@ -28,6 +36,7 @@
                           ui.text_wrapped text-wrapped
                           ui.button button
                           ui.button_width button-width
+                          ui.button_colored button-colored
                           ui.same_line same-line
                           ui.dummy dummy
                           ui.separator separator
@@ -39,13 +48,26 @@
                           ui.content_avail_x avail-x
                           ui.image draw-image
                           ui.dropped_file dropped-file
+                          ui.invisible_button invisible-button
+                          ui.item_hovered item-hovered
+                          ui.item_active item-active
+                          ui.mouse_x mouse-x
+                          ui.mouse_y mouse-y
+                          ui.mouse_down mouse-down
+                          ui.color_edit color-edit
+                          ui.cursor_screen_x cursor-x
+                          ui.cursor_screen_y cursor-y
+                          ui.set_cursor_screen set-cursor-screen
+                          ui.add_line_screen add-line
+                          ui.add_circle_filled_screen add-circle
                           image.load img-load
                           image.downscale img-downscale
                           image.width img-width
                           image.height img-height
                           image.save_png img-save-png
                           image.release img-release
-                          image.last_error img-last-error}))
+                          image.last_error img-last-error
+                          std.fabs fabs std.round round}))
 
 (defonce state
   (atom {:frames 0
@@ -53,36 +75,65 @@
          :out-path "robinson-world.png"
          :src-id :mercator
          :dst-id :robinson
+         :dst2-id :orthographic
          :phi-max 80.0
          :out-width 2048.0 ; full-res export width; preview capped
+         ;; layer stack visibility, bottom to top
+         :base? true
          :graticule? false
          :tissot? false
-         :src 0 :preview-src 0 :dst 0
+         :drawing? true
+         ;; drawing tool state; strokes are spherical lon/lat
+         :strokes []
+         :redo []
+         :tool :brush
+         :brush-rgb [0.86 0.12 0.12]
+         :brush-deg 1.0
+         :current nil        ; in-progress stroke points
+         :drawing-on nil     ; :a | :b while pointer is down
+         :src 0 :preview-src 0 :dst 0 :dst2 0
          :thumbs {}
          :status "Loading bundled sample..."}))
 
 (defn- src-proj [] (proj/by-id (:src-id @state)))
 (defn- dst-proj [] (proj/by-id (:dst-id @state)))
+(defn- dst2-proj [] (proj/by-id (:dst2-id @state)))
+
+(defn- brush-packed []
+  (let [[r g b] (:brush-rgb @state)]
+    (+ (* (long (round (* 255.0 r))) 16777216)
+       (* (long (round (* 255.0 g))) 65536)
+       (* (long (round (* 255.0 b))) 256)
+       255)))
+
+(defn- layer-opts [width]
+  (let [s @state]
+    {:phi-max-deg (:phi-max s)
+     :width width
+     :base? (:base? s)
+     :graticule? (:graticule? s)
+     :tissot? (:tissot? s)
+     :strokes (if (:drawing? s) (:strokes s) [])}))
 
 (defn- convert! []
-  ;; Interactive preview: cost is bounded by the preview cap,
-  ;; independent of source resolution.
-  (let [{:keys [preview-src phi-max out-width graticule? tissot?]} @state]
+  ;; Interactive previews A+B: cost bounded by the preview cap,
+  ;; independent of source resolution. Both views convert from
+  ;; the same layer stack, so they can never disagree.
+  (let [{:keys [preview-src out-width]} @state]
     (when (pos? preview-src)
-      ;; Create before releasing the old dst: the frame's state
-      ;; snapshot may still reference it for preview.
-      (let [old (:dst @state)
+      (let [old (:dst @state) old2 (:dst2 @state)
+            w (long (min out-width 1280.0))
             dst (convert/convert! preview-src (src-proj) (dst-proj)
-                                  {:phi-max-deg phi-max
-                                   :width (long (min out-width 1280.0))
-                                   :graticule? graticule?
-                                   :tissot? tissot?})]
-        (swap! state assoc :dst dst
+                                  (layer-opts w))
+            dst2 (convert/convert! preview-src (src-proj) (dst2-proj)
+                                   (layer-opts w))]
+        (swap! state assoc :dst dst :dst2 dst2
                :status (str "Converted " (:name (src-proj)) " -> "
                             (:name (dst-proj)) " (" (img-width dst)
                             "x" (img-height dst)
                             "). Save PNG to write it."))
-        (when (pos? old) (img-release old))))))
+        (when (pos? old) (img-release old))
+        (when (pos? old2) (img-release old2))))))
 
 (defn- regenerate-thumbs! []
   (let [{:keys [preview-src phi-max thumbs]} @state]
@@ -105,32 +156,33 @@
           (when (pos? (:preview-src @state))
             (img-release (:preview-src @state)))
           (when (pos? (:dst @state)) (img-release (:dst @state)))
-          (swap! state assoc :src h :dst 0 :src-path path
+          (when (pos? (:dst2 @state)) (img-release (:dst2 @state)))
+          (swap! state assoc :src h :dst 0 :dst2 0 :src-path path
                  :preview-src (img-downscale h 1024)
                  :status (str "Loaded " path " (" (img-width h) "x"
                               (img-height h) ")."))
           (regenerate-thumbs!)
           (convert!)))))
 
-(defn- save! []
-  ;; Full-resolution banded streaming export from the original
-  ;; source; peak output memory bounded by band size.
-  (let [{:keys [src out-path phi-max out-width graticule? tissot?]} @state]
+(defn- save-view! [which]
+  ;; Full-resolution banded streaming export of the layer stack
+  ;; composited in view A or B; peak output memory bounded.
+  (let [{:keys [src out-path out-width]} @state
+        target (if (= which :b) (dst2-proj) (dst-proj))
+        path (if (= which :b)
+               (str/replace out-path #"\.png$" "-b.png")
+               out-path)]
     (when (pos? src)
-      (let [[tag w h] (convert/export! src out-path (src-proj)
-                                       (dst-proj)
-                                       {:phi-max-deg phi-max
-                                        :width (long out-width)
-                                        :graticule? graticule?
-                                        :tissot? tissot?})]
+      (let [[tag w h] (convert/export! src path (src-proj) target
+                                       (layer-opts (long out-width)))]
         (swap! state assoc :status
                (if (= tag :ok)
-                 (str "Saved " out-path " (" w "x" h ", banded export)")
+                 (str "Saved " path " (" w "x" h ", banded export)")
                  (str "Save failed: " h)))))))
 
 (defn- pick! [which name]
   (let [p (proj/by-name name)
-        k (if (= which :src) :src-id :dst-id)]
+        k (case which :src :src-id :dst :dst-id :dst2-id)]
     (when (and p (not= (:id p) (get @state k)))
       (swap! state assoc k (:id p))
       (when (= which :src) (regenerate-thumbs!))
@@ -144,10 +196,117 @@
         (let [scale (min (/ max-w iw) (/ max-h ih))]
           (draw-image handle (* iw scale) (* ih scale) label))))))
 
+(defn- pointer-lonlat
+  "Pointer position over a canvas rect -> [lam phi] or nil."
+  [p rect]
+  (let [{:keys [x0 y0 dw dh]} rect
+        mx (mouse-x) my (mouse-y)]
+    (when (and (>= mx x0) (<= mx (+ x0 dw))
+               (>= my y0) (<= my (+ y0 dh)))
+      (let [[xmin xmax ymin ymax] (proj/extent p (:phi-max @state))
+            fx (+ xmin (* (/ (- mx x0) dw) (- xmax xmin)))
+            fy (- ymax (* (/ (- my y0) dh) (- ymax ymin)))]
+        (proj/inverse p fx fy)))))
+
+(defn- finish-stroke! []
+  (let [{:keys [current brush-deg]} @state]
+    (when (seq current)
+      (swap! state (fn [s]
+                     (-> s
+                         (update :strokes conj
+                                 {:color (brush-packed)
+                                  :radius-deg brush-deg
+                                  :points (vec current)})
+                         (assoc :redo [] :current nil
+                                :drawing-on nil))))
+      (convert!))))
+
+(defn- canvas!
+  "Synced drawing canvas: preview image + invisible hitbox.
+   Pointer down/drag on either view appends spherical points;
+   returns the canvas rect for the live overlay pass."
+  [label which p handle max-w max-h]
+  (text label)
+  (when (pos? handle)
+    (let [iw (img-width handle) ih (img-height handle)]
+      (when (and (pos? iw) (pos? ih))
+        (let [scale (min (/ max-w iw) (/ max-h ih))
+              dw (* iw scale) dh (* ih scale)
+              x0 (cursor-x) y0 (cursor-y)
+              rect {:x0 x0 :y0 y0 :dw dw :dh dh :proj p}]
+          (draw-image handle dw dh label)
+          (set-cursor-screen x0 y0)
+          (invisible-button (str "Drawing canvas "
+                                 (if (= which :a) "A" "B"))
+                            dw dh)
+          (let [down? (mouse-down 0)
+                ll (when (or (item-hovered) (item-active)
+                             (= which (:drawing-on @state)))
+                     (pointer-lonlat p rect))]
+            (cond
+              (and down? ll (:drawing? @state))
+              (if (= :eraser (:tool @state))
+                (let [[kept removed]
+                      (drawing/erase-at
+                       (:strokes @state) ll
+                       (* 2.0 (:brush-deg @state) proj/deg))]
+                  (swap! state assoc :drawing-on which)
+                  (when (pos? removed)
+                    (swap! state assoc :strokes kept :redo [])
+                    (convert!)))
+                (do (swap! state
+                           (fn [s]
+                             (assoc s :drawing-on which
+                                    :current
+                                    (drawing/add-point
+                                     (or (:current s) []) ll
+                                     0.002))))))
+              (and (not down?) (= which (:drawing-on @state)))
+              (if (= :eraser (:tool @state))
+                (swap! state assoc :drawing-on nil)
+                (finish-stroke!))))
+          rect)))))
+
+(defn- live-overlay!
+  "Draw the in-progress stroke into a view rect immediately,
+   forward-projected, so both views reveal it while dragging
+   (committed strokes are baked into the preview handles)."
+  [rect]
+  (when (and rect (seq (:current @state)))
+    (let [{:keys [x0 y0 dw dh proj]} rect
+          [xmin xmax ymin ymax] (proj/extent proj (:phi-max @state))
+          [r g b] (:brush-rgb @state)
+          thick (max 1.5 (* (:brush-deg @state) proj/deg
+                            (/ dw (- xmax xmin)) 2.0))
+          pts (mapv (fn [[lam phi]]
+                      (when-let [[x y] (proj/forward proj lam phi)]
+                        [(+ x0 (* (/ (- x xmin) (- xmax xmin)) dw))
+                         (+ y0 (* (/ (- ymax y) (- ymax ymin)) dh))]))
+                    (:current @state))]
+      (doseq [[px py] (filter identity pts)]
+        (add-circle px py (/ thick 2.0) r g b 1.0))
+      (loop [k 0]
+        (when (< k (dec (count pts)))
+          (let [a (nth pts k) b2 (nth pts (inc k))]
+            (when (and a b2
+                       (< (fabs (- (first a) (first b2))) (* 0.25 dw))
+                       (< (fabs (- (second a) (second b2)))
+                          (* 0.25 dh)))
+              (add-line (first a) (second a) (first b2) (second b2)
+                        r g b 1.0 thick)))
+          (recur (inc k)))))))
+
+(defn- layer-checkbox! [label k]
+  (let [v (checkbox label (get @state k))]
+    (when (not= v (get @state k))
+      (swap! state assoc k v)
+      (convert!))))
+
 (defn draw-frame! []
   (diag/ensure-init! "PROJECTION_DEBUG" state
                      (fn [s] {:src (:src s) :dst (:dst s)
                               :src-id (:src-id s) :dst-id (:dst-id s)
+                              :strokes (count (:strokes s))
                               :status (:status s)}))
   (when (= 0 (:frames @state))
     (set-light-style!)
@@ -162,7 +321,7 @@
         names-csv (str/join "," (proj/names))]
     (text "Map Projection Converter")
     (text-wrapped 0.35 0.35 0.35
-                  "Source must fill its projection frame edge to edge (longitude -180 to 180). Drag and drop an image anywhere, load a path, or use the bundled sample. Click a gallery thumbnail to convert into that projection.")
+                  "Source must fill its projection frame edge to edge (longitude -180 to 180). Drag and drop an image anywhere, load a path, or use the bundled sample. Click a gallery thumbnail to convert view A into that projection. Draw on view A or B: strokes are stored on the sphere and appear in both views.")
     (dummy 0 4)
     (set-item-width (* w 0.5))
     (let [p (input-text "Source image path" (:src-path s))]
@@ -176,7 +335,7 @@
                          (:src-path @state) false))
     (same-line)
     (when (button "Load sample map") (load! "/zip/mercator-world.png"))
-    (set-item-width (* w 0.30))
+    (set-item-width (* w 0.24))
     (pick! :src (combo "Source projection" (:name (src-proj)) names-csv))
     (same-line)
     (when (button "Swap")
@@ -185,8 +344,11 @@
       (regenerate-thumbs!)
       (convert!))
     (same-line)
-    (set-item-width (* w 0.30))
-    (pick! :dst (combo "Target projection" (:name (dst-proj)) names-csv))
+    (set-item-width (* w 0.24))
+    (pick! :dst (combo "View A projection" (:name (dst-proj)) names-csv))
+    (same-line)
+    (set-item-width (* w 0.24))
+    (pick! :dst2 (combo "View B projection" (:name (dst2-proj)) names-csv))
     (set-item-width (* w 0.30))
     (let [v (slider "Mercator latitude extent (deg)" (:phi-max s)
                     40.0 85.0)]
@@ -195,23 +357,66 @@
     (set-item-width (* w 0.30))
     (let [v (slider "Export width (px)" (:out-width s) 512.0 16384.0)]
       (when (not= v (:out-width s)) (swap! state assoc :out-width v)))
+    ;; Layer stack, bottom to top.
+    (text "Layers:")
+    (same-line) (layer-checkbox! "Base layer" :base?)
+    (same-line) (layer-checkbox! "Graticule layer" :graticule?)
+    (same-line) (layer-checkbox! "Tissot layer" :tissot?)
+    (same-line) (layer-checkbox! "Drawing layer" :drawing?)
+    ;; Drawing tools.
+    (when (button (str (if (= :brush (:tool s)) "* " "") "Brush tool"))
+      (swap! state assoc :tool :brush))
     (same-line)
-    (let [g (checkbox "Graticule overlay" (:graticule? s))]
-      (when (not= g (:graticule? s))
-        (swap! state assoc :graticule? g)
+    (when (button (str (if (= :eraser (:tool s)) "* " "") "Eraser tool"))
+      (swap! state assoc :tool :eraser))
+    (same-line)
+    (set-item-width (* w 0.18))
+    (let [v (slider "Brush radius (deg)" (:brush-deg s) 0.25 4.0)]
+      (when (not= v (:brush-deg s)) (swap! state assoc :brush-deg v)))
+    (same-line)
+    (let [[r g b] (:brush-rgb s)
+          packed (color-edit "Brush color" (long (round (* 255.0 r))) (long (round (* 255.0 g))) (long (round (* 255.0 b))))
+          nr (/ (mod (quot packed 65536) 256) 255.0)
+          ng (/ (mod (quot packed 256) 256) 255.0)
+          nb (/ (mod packed 256) 255.0)]
+      (when (not= [nr ng nb] [r g b])
+        (swap! state assoc :brush-rgb [nr ng nb])))
+    (doseq [[i [name _packed r g b]]
+            (map-indexed vector drawing/palette)]
+      (when (pos? i) (same-line))
+      (when (button-colored (str "Brush " name) 0.0 r g b)
+        (swap! state assoc :brush-rgb [r g b] :tool :brush)))
+    (when (button "Undo stroke")
+      (when (seq (:strokes @state))
+        (swap! state (fn [st]
+                       (-> st
+                           (update :redo conj (last (:strokes st)))
+                           (update :strokes pop))))
         (convert!)))
     (same-line)
-    (let [t (checkbox "Tissot indicatrix" (:tissot? s))]
-      (when (not= t (:tissot? s))
-        (swap! state assoc :tissot? t)
+    (when (button "Redo stroke")
+      (when (seq (:redo @state))
+        (swap! state (fn [st]
+                       (-> st
+                           (update :strokes conj (last (:redo st)))
+                           (update :redo pop))))
         (convert!)))
+    (same-line)
+    (when (button "Clear drawing")
+      (when (seq (:strokes @state))
+        (swap! state assoc :strokes [] :redo [])
+        (convert!)))
+    (same-line)
+    (text (str "Strokes: " (count (:strokes s))))
     (set-item-width (* w 0.5))
     (let [p (input-text "Output PNG path" (:out-path s))]
       (when (not= p (:out-path s)) (swap! state assoc :out-path p)))
     (dummy 0 4)
     (when (button (str "Convert to " (:name (dst-proj)))) (convert!))
     (same-line)
-    (when (button "Save PNG") (save!))
+    (when (button "Save PNG") (save-view! :a))
+    (same-line)
+    (when (button "Save view B PNG") (save-view! :b))
     (same-line)
     (when (button "Browse output...")
       (file-dialog/open! "save-image" "Save PNG" ".png"
@@ -219,19 +424,26 @@
     (same-line)
     (text (:status s))
     (separator)
-    ;; Before / after, large.
-    (when (begin-table "before-after" 2)
-      (table-next-row)
-      (table-next-column)
-      (preview! (str "Before: " (:name (src-proj))) (:preview-src @state)
-                (* w 0.48) 300.0)
-      (table-next-column)
-      (preview! (str "After: " (:name (dst-proj))) (:dst @state)
-                (* w 0.48) 300.0)
-      (end-table))
+    ;; Before / synced views A+B (both drawable).
+    (let [rects (atom [])]
+      (when (begin-table "before-after" 3)
+        (table-next-row)
+        (table-next-column)
+        (preview! (str "Before: " (:name (src-proj)))
+                  (:preview-src @state) (* w 0.30) 280.0)
+        (table-next-column)
+        (swap! rects conj
+               (canvas! (str "After: " (:name (dst-proj))) :a
+                        (dst-proj) (:dst @state) (* w 0.34) 280.0))
+        (table-next-column)
+        (swap! rects conj
+               (canvas! (str "View B: " (:name (dst2-proj))) :b
+                        (dst2-proj) (:dst2 @state) (* w 0.34) 280.0))
+        (end-table))
+      (doseq [rect @rects] (live-overlay! rect)))
     (separator)
-    (text "Projection gallery (click to convert)")
-    (let [gallery-h (max 170.0 (- (viewport-h) 720.0))]
+    (text "Projection gallery (click to convert view A)")
+    (let [gallery-h (max 170.0 (- (viewport-h) 780.0))]
       (when (begin-child "gallery" 0.0 gallery-h)
         (when (begin-table "gallery-grid" 5)
           (doseq [[i p] (map-indexed vector proj/registry)]
@@ -258,4 +470,4 @@
   (let [res (file-dialog/poll! "save-image")]
     (when (= :ok (first res))
       (swap! state assoc :out-path (second res))
-      (save!))))
+      (save-view! :a))))

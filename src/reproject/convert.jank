@@ -11,7 +11,13 @@
    30 degrees, latitude -60..60) forward-projected into the
    target, so their deformation shows the target's distortion.
    Tissot stamps are O(centres x perimeter), independent of
-   output size, and land on both engines' bands identically. Optional :authalic? treats
+   output size, and land on both engines' bands identically.
+   Layer stack (bottom to top): base map, graticule, Tissot,
+   drawing. :base? false drops the base (overlays on
+   transparency); :strokes is the drawing layer — spherical
+   lon/lat polylines (reproject.drawing) forward-projected and
+   stamped per band, so strokes reproject with the target and
+   export at full resolution. Optional :authalic? treats
    the target's spherical latitude as authalic and converts to
    geodetic (WGS84) before sampling the source, for compositing
    against geodetic/Web-Mercator data (~20 km mid-latitude shift
@@ -81,6 +87,8 @@
      :w w :h h
      :dxmin dxmin :dxmax dxmax :dymin dymin :dymax dymax
      :sxmin sxmin :sxmax sxmax :symin symin :symax symax
+     :base? (get opts :base? true)
+     :strokes (get opts :strokes [])
      :grat? (get opts :graticule? false)
      :tissot? (get opts :tissot? false)
      :authalic? (get opts :authalic? false)
@@ -111,10 +119,13 @@
 
 (defn- exact-pixel [ctx px py]
   (when-let [[u v lam phi] (pixel-uv ctx px py)]
-    (if (and (:grat? ctx)
-             (near-graticule? lam phi (:threshold ctx)))
+    (cond
+      (and (:grat? ctx)
+           (near-graticule? lam phi (:threshold ctx)))
       graticule-pixel
-      (img-sample-level (:src ctx) u v (:level ctx)))))
+      (:base? ctx)
+      (img-sample-level (:src ctx) u v (:level ctx))
+      :else nil)))
 
 (defn- exact-band! [ctx y0 y1]
   (let [band (img-create (:w ctx) (- y1 y0))]
@@ -244,6 +255,68 @@
               (img-set-pixel band x y tissot-pixel)))
           (recur (inc dx))))
       (recur (inc dy)))))
+
+(defn- stamp-disc!
+  "Filled disc of radius r px in packed colour, centred px,py
+   (band coords: py is full-output, y0 the band offset)."
+  [band w band-h y0 px py r color]
+  (let [cx (long (round px)) cy (long (round py))
+        ri (max 0 (long (ceil r)))]
+    (loop [dy (- ri)]
+      (when (<= dy ri)
+        (loop [dx (- ri)]
+          (when (<= dx ri)
+            (when (<= (+ (* dx dx) (* dy dy)) (* (+ r 0.5) (+ r 0.5)))
+              (let [x (+ cx dx) y (+ cy dy (- y0))]
+                (when (and (>= x 0) (< x w) (>= y 0) (< y band-h))
+                  (img-set-pixel band x y color))))
+            (recur (inc dx))))
+        (recur (inc dy))))))
+
+(defn- draw-strokes!
+  "Stamp drawing-layer strokes onto a converted band. Points are
+   spherical lon/lat; each segment is forward-projected and
+   interpolated in output pixels. Segments jumping across a cut
+   (antimeridian, interrupted lobes, horizon) are not connected,
+   matching the Tissot stamp rule. Brush radius is angular
+   (degrees), converted at the frame's px-per-radian scale."
+  [ctx band y0 y1]
+  (let [w (:w ctx) band-h (- y1 y0)
+        px-per-rad (/ w (- (:dxmax ctx) (:dxmin ctx)))]
+    (doseq [stroke (:strokes ctx)]
+      (let [r (max 0.6 (* (get stroke :radius-deg 1.0) proj/deg
+                          px-per-rad))
+            color (:color stroke)
+            pts (mapv (fn [[lam phi]]
+                        (tissot-point-px ctx lam phi))
+                      (:points stroke))]
+        (when (= 1 (count pts))
+          (when-let [[px py] (first pts)]
+            (stamp-disc! band w band-h y0 px py r color)))
+        (loop [k 0]
+          (when (< k (dec (count pts)))
+            (let [a (nth pts k) b (nth pts (inc k))]
+              (when (and a b
+                         (< (fabs (- (first a) (first b))) (* 0.25 w))
+                         (< (fabs (- (second a) (second b)))
+                            (* 0.25 (:h ctx))))
+                (let [steps (max 1 (long (ceil
+                                          (max (fabs (- (first a)
+                                                        (first b)))
+                                               (fabs (- (second a)
+                                                        (second b)))))))]
+                  (loop [s 0]
+                    (when (<= s steps)
+                      (stamp-disc! band w band-h y0
+                                   (+ (first a)
+                                      (* (/ s steps)
+                                         (- (first b) (first a))))
+                                   (+ (second a)
+                                      (* (/ s steps)
+                                         (- (second b) (second a))))
+                                   r color)
+                      (recur (inc s)))))))
+            (recur (inc k))))))))
 
 (defn- draw-tissot!
   "Stamp indicatrix outlines onto a converted band. Each circle is
