@@ -741,8 +741,15 @@
                            (+ (* (nth inv 3) sx) (* (nth inv 4) sy)
                               (nth inv 5))])
                         [sx sy])
-              [lam phi] (waterman-unproject i px py)]
-          (if (= i (waterman-face-index lam phi))
+              [lam phi] (waterman-unproject i px py)
+              ;; Accept only a candidate that forwards back to the
+              ;; queried point: exact domain guard for the
+              ;; interrupted outline, immune to face-selection
+              ;; tie-breaking on shared edges/corners.
+              fwd (waterman-forward lam phi)]
+          (if (and fwd
+                   (< (fabs (- (first fwd) x)) 1e-6)
+                   (< (fabs (- (second fwd) y)) 1e-6))
             [lam phi]
             (recur (inc i))))))))
 
