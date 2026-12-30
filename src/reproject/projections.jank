@@ -866,28 +866,25 @@
 
 (defn- polyhedral-net
   [faces parents project unproject face-index]
-  (let [transforms
-        (reduce (fn [ts i]
-                  (let [parent (nth parents i)]
-                    (if (neg? parent)
-                      (conj ts nil)
-                      (let [shared (vec (filter
+  (let [transform-of
+        (fn transform-of [i]
+          (let [parent (nth parents i)]
+            (when-not (neg? parent)
+              (let [shared (vec (take 2 (filter
                                          (fn [v]
                                            (some #(= v %)
                                                  (nth faces parent)))
-                                         (nth faces i)))
-                            m (edge-align-matrix
-                               (mapv (fn [[lon lat]]
-                                       (project parent (* lon deg)
-                                                (* lat deg)))
-                                     (take 2 shared))
-                               (mapv (fn [[lon lat]]
-                                       (project i (* lon deg)
-                                                (* lat deg)))
-                                     (take 2 shared)))
-                            pt (nth ts parent)]
-                        (conj ts (if pt (affine-multiply pt m) m))))))
-                [] (range (count faces)))
+                                         (nth faces i))))
+                    m (edge-align-matrix
+                       (mapv (fn [[lon lat]]
+                               (project parent (* lon deg) (* lat deg)))
+                             shared)
+                       (mapv (fn [[lon lat]]
+                               (project i (* lon deg) (* lat deg)))
+                             shared))
+                    pt (transform-of parent)]
+                (if pt (affine-multiply pt m) m)))))
+        transforms (mapv transform-of (range (count faces)))
         normals
         (mapv (fn [face]
                 (let [cv (cartesian (face-centroid face))
