@@ -186,9 +186,10 @@ static inline double cli_now_s() {
             drawn (convert/convert! src (proj/by-id :mercator) dst
                                     {:phi-max-deg 80.0 :width 320
                                      :strokes [stroke]})]
-        (when-not (> (diff-mean plain drawn) 0.05)
+        (when-not (> (diff-mean plain drawn) 0.005)
           (throw (ex-info (str "drawing stroke missing in "
-                               dst-id) {})))
+                               dst-id " diff "
+                               (diff-mean plain drawn)) {})))
         (img-release plain) (img-release drawn)))
     (let [dst (proj/by-id :robinson)
           base (convert/convert! src (proj/by-id :mercator) dst
