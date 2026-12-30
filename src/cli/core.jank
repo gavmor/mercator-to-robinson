@@ -1,0 +1,38 @@
+(ns cli.core
+  "mercator-to-robinson CLI: convert <in> <out.png> [lat-extent-deg],
+   checks."
+  (:require [reproject.core :as core]
+            [reproject.convert :as convert])
+  (:include "cstdlib")
+  (:refer-global :rename {std.stod stod std.fabs fabs}))
+
+(defn- near? [a b eps] (< (fabs (- a b)) eps))
+
+(defn checks []
+  (let [results
+        [(near? (second (core/xy-at-lat 45.0)) 0.5571 1e-9)
+         (near? (first (core/lat-at-y 0.5571)) 45.0 1e-6)
+         (= 1039 (core/output-height 2048))
+         ;; centre pixel samples source centre
+         (let [[u v] (core/source-uv 1024 519 2048 1039 80.0)]
+           (and (near? u 0.5 0.01) (near? v 0.5 0.01)))
+         ;; corner is outside the Robinson outline
+         (nil? (core/source-uv 0 0 2048 1039 80.0))
+         ;; pole row beyond +-80 source extent
+         (nil? (core/source-uv 1024 0 2048 1039 80.0))]]
+    (if (every? identity results)
+      (println "checks passed:" (count results))
+      (do (println "checks FAILED:" (pr-str results))
+          (throw (ex-info "checks failed" {}))))))
+
+(defn -main [& args]
+  (let [[cmd a b c] args]
+    (case cmd
+      "convert"
+      (let [[tag w h] (convert/convert-file! a b (if c (stod c) 80.0))]
+        (if (= tag :ok)
+          (println "wrote" b (str w "x" h))
+          (do (println "error:" w)
+              (throw (ex-info "convert failed" {})))))
+      "checks" (checks)
+      (println "usage: convert <in> <out.png> [lat-extent-deg] | checks"))))

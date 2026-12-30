@@ -1,0 +1,112 @@
+(ns studio.core
+  "Mercator -> Robinson converter GUI. Load a full-bleed Mercator
+   world map (longitude -180..180, equator centred), state its
+   latitude extent, convert by inverse sampling, preview, save PNG.
+   A public-domain sample (NASA Blue Marble via Wikimedia, +-80 deg)
+   is bundled in the APE resources."
+  (:require [reproject.core :as core]
+            [reproject.convert :as convert]
+            [kit.diag :as diag])
+  (:include "plot_bridge.hpp")
+  (:include "image_bridge.hpp")
+  (:refer-global :rename {ui.set_light_style set-light-style!
+                          ui.viewport_width viewport-w
+                          ui.viewport_height viewport-h
+                          ui.begin_root begin-root
+                          ui.end_root end-root
+                          ui.text text
+                          ui.text_wrapped text-wrapped
+                          ui.button button
+                          ui.same_line same-line
+                          ui.dummy dummy
+                          ui.separator separator
+                          ui.input_text input-text
+                          ui.slider_double slider
+                          ui.set_next_item_width set-item-width
+                          ui.content_avail_x avail-x
+                          ui.image draw-image
+                          image.load img-load
+                          image.width img-width
+                          image.height img-height
+                          image.save_png img-save-png
+                          image.release img-release
+                          image.last_error img-last-error}))
+
+(defonce state
+  (atom {:frames 0
+         :src-path "mercator-world.png"
+         :out-path "robinson-world.png"
+         :phi-max 80.0
+         :src 0 :dst 0
+         :status "Load a Mercator map, or start with the bundled sample."}))
+
+(defn- load! [path]
+  (let [h (img-load path)]
+    (if (zero? h)
+      (swap! state assoc :status (str "Load failed: " (img-last-error)))
+      (do (when (pos? (:src @state)) (img-release (:src @state)))
+          (when (pos? (:dst @state)) (img-release (:dst @state)))
+          (swap! state assoc :src h :dst 0
+                 :status (str "Loaded " path " (" (img-width h) "x"
+                              (img-height h) "). Convert when ready."))))))
+
+(defn- convert! []
+  (let [{:keys [src phi-max]} @state]
+    (when (pos? src)
+      (when (pos? (:dst @state)) (img-release (:dst @state)))
+      (let [dst (convert/convert! src phi-max)]
+        (swap! state assoc :dst dst
+               :status (str "Converted to Robinson (" (img-width dst) "x"
+                            (img-height dst) "). Save PNG to write it."))))))
+
+(defn- save! []
+  (let [{:keys [dst out-path]} @state]
+    (when (pos? dst)
+      (swap! state assoc :status
+             (if (img-save-png dst out-path)
+               (str "Saved " out-path)
+               (str "Save failed: " (img-last-error)))))))
+
+(defn draw-frame! []
+  (diag/ensure-init! "MERCATOR_DEBUG" state
+                     (fn [s] {:src (:src s) :dst (:dst s)
+                              :status (:status s)}))
+  (when (= 0 (:frames @state)) (set-light-style!))
+  (swap! state update :frames inc)
+  (begin-root "Mercator to Robinson")
+  (let [s @state
+        w (avail-x)]
+    (text "Mercator -> Robinson")
+    (text-wrapped 0.35 0.35 0.35
+                  "Source must be a full-bleed Mercator world map: longitude -180 to 180, equator centred. Set its latitude extent, convert, save.")
+    (dummy 0 6)
+    (set-item-width (* w 0.62))
+    (let [p (input-text "Mercator image path" (:src-path s))]
+      (when (not= p (:src-path s)) (swap! state assoc :src-path p)))
+    (same-line)
+    (when (button "Load") (load! (:src-path @state)))
+    (same-line)
+    (when (button "Load sample map")
+      (load! "/zip/mercator-world.png"))
+    (set-item-width (* w 0.62))
+    (let [v (slider "Source latitude extent (deg)" (:phi-max s) 40.0 85.0)]
+      (when (not= v (:phi-max s)) (swap! state assoc :phi-max v)))
+    (set-item-width (* w 0.62))
+    (let [p (input-text "Output PNG path" (:out-path s))]
+      (when (not= p (:out-path s)) (swap! state assoc :out-path p)))
+    (dummy 0 6)
+    (when (button "Convert to Robinson") (convert!))
+    (same-line)
+    (when (button "Save PNG") (save!))
+    (dummy 0 6)
+    (text (:status s))
+    (separator)
+    (let [handle (if (pos? (:dst s)) (:dst s) (:src s))]
+      (when (pos? handle)
+        (let [iw (img-width handle) ih (img-height handle)
+              scale (min (/ w iw) (/ (- (viewport-h) 330.0) ih))
+              dw (* iw scale) dh (* ih scale)]
+          (draw-image handle dw dh
+                      (if (pos? (:dst s)) "Robinson preview"
+                          "Mercator preview"))))))
+  (end-root))

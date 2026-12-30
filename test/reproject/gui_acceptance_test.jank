@@ -1,0 +1,54 @@
+(ns reproject.gui-acceptance-test
+  "GUI acceptance (kit.test-driver, null backend): load bundled
+   sample, convert, save, asserting status labels each step."
+  (:include "cstdlib")
+  (:require [clojure.string :as str]
+            [kit.test-driver :as td]))
+
+(defn- getenv-str [k]
+  (let [p (cpp/std.getenv (str k))]
+    (when-not (nil? p)
+      (let [s (str p)]
+        (when-not (= "" s) s)))))
+
+(defn- check! [res ctx]
+  (if (= :ok (first res))
+    (second res)
+    (throw (ex-info (str ctx ": " (pr-str (second res)))
+                    {:result res}))))
+
+(defn- labels []
+  (mapv :label (check! (td/visible-widgets) "visible-widgets")))
+
+(defn- assert-label! [substr]
+  (let [ls (labels)]
+    (when-not (some #(str/includes? % substr) ls)
+      (throw (ex-info (str "label not visible: " substr
+                           " visible: " (pr-str ls)) {})))
+    (println "  ok label:" substr)))
+
+(defn- click! [label]
+  (check! (td/click! label) (str "click " label))
+  (check! (td/step! 6) (str "settle after " label))
+  (println "  ok click:" label))
+
+(defn -main [& _args]
+  (let [bin (or (getenv-str "MERCATOR_BIN")
+                "./target/mercator-to-robinson.com")]
+    (println "GUI acceptance against" bin)
+    (check! (td/connect-process! {:binary bin :backend :null})
+            "connect-process!")
+    (try
+      (check! (td/step! 3) "settle")
+      (assert-label! "Load sample map")
+      (click! "Load sample map")
+      (assert-label! "Loaded /zip/mercator-world.png (2048x1588)")
+      (assert-label! "Mercator preview")
+      (click! "Convert to Robinson")
+      (assert-label! "Converted to Robinson (2048x1039)")
+      (assert-label! "Robinson preview")
+      (click! "Save PNG")
+      (assert-label! "Saved robinson-world.png")
+      (println "GUI acceptance: load/convert/save PASS")
+      (finally
+        (td/disconnect-process!)))))

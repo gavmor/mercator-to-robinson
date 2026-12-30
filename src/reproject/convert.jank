@@ -1,0 +1,51 @@
+(ns reproject.convert
+  "Inverse-sampling conversion over kit :media/image handles.
+   Row-wise: latitude/X/source-v are per-row; longitude/source-u
+   per pixel. Pixels outside the outline or beyond the source
+   latitude extent stay transparent."
+  (:require [reproject.core :as core])
+  (:include "image_bridge.hpp")
+  (:include "cmath")
+  (:refer-global :rename {image.load img-load
+                          image.create img-create
+                          image.width img-width
+                          image.height img-height
+                          image.sample img-sample
+                          image.set_pixel img-set-pixel
+                          image.save_png img-save-png
+                          image.release img-release
+                          image.last_error img-last-error
+                          std.fabs fabs}))
+
+(defn convert!
+  "Source handle -> new Robinson handle at the source width.
+   phi-max-deg is the source map's latitude extent."
+  [src phi-max-deg]
+  (let [w (img-width src)
+        h (core/output-height w)
+        dst (img-create w h)]
+    (loop [py 0]
+      (when (< py h)
+        (let [v (- 1.0 (/ (* 2.0 (+ py 0.5)) h))
+              [lat-deg x] (core/lat-at-y v)]
+          (when (<= (fabs lat-deg) phi-max-deg)
+            (loop [px 0]
+              (when (< px w)
+                (when-let [[u sv] (core/source-uv px py w h phi-max-deg)]
+                  (img-set-pixel dst px py (img-sample src u sv)))
+                (recur (inc px))))))
+        (recur (inc py))))
+    dst))
+
+(defn convert-file!
+  "Load, convert, save. Returns [:ok w h] or [:err msg]."
+  [in-path out-path phi-max-deg]
+  (let [src (img-load in-path)]
+    (if (zero? src)
+      [:err (img-last-error)]
+      (let [dst (convert! src phi-max-deg)
+            ok (img-save-png dst out-path)
+            w (img-width dst) h (img-height dst)]
+        (img-release src)
+        (img-release dst)
+        (if ok [:ok w h] [:err (img-last-error)])))))

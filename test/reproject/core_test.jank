@@ -1,0 +1,9 @@
+(ns reproject.core-test
+  (:require [reproject.core :as core]
+            [cli.core :as cli]))
+
+(defn -main [& _]
+  (cli/checks)
+  (assert (= [1.0 0.0] (core/xy-at-lat 0.0)))
+  (assert (nil? (core/source-uv 0 0 2048 1039 80.0)))
+  (println "core-test passed"))
