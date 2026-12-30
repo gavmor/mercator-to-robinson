@@ -78,7 +78,7 @@
                             (:name (dst-proj)) " (" (img-width dst)
                             "x" (img-height dst)
                             "). Save PNG to write it."))
-        (when (pos? old) (img-release old)))))
+        (when (pos? old) (img-release old))))))
 
 (defn- regenerate-thumbs! []
   (let [{:keys [preview-src phi-max thumbs]} @state]
@@ -137,7 +137,7 @@
     (let [iw (img-width handle) ih (img-height handle)]
       (when (and (pos? iw) (pos? ih))
         (let [scale (min (/ max-w iw) (/ max-h ih))]
-          (draw-image handle (* iw scale) (* ih scale) label)))))
+          (draw-image handle (* iw scale) (* ih scale) label))))))
 
 (defn draw-frame! []
   (diag/ensure-init! "PROJECTION_DEBUG" state
