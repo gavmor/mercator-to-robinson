@@ -16,6 +16,8 @@ CLI: `projection-converter-cli.com list`, `convert <in> <out.png> [source-id] [t
 
 The source must fill its projection's frame edge to edge (longitude −180° to +180° for world projections, equator/centre as the projection defines). For Mercator, state the symmetric latitude extent (slider/argument, default ±80°). Output fills the target frame at the chosen width; pixels outside either projection's domain are transparent — nothing is extrapolated. Stereographic/gnomonic frames clip at about a hemisphere; Lambert conformal conic clips at latitude −60°.
 
+Formulas are maintained in-app and verified against PROJ reference values rather than vendoring PROJ/GeographicLib; see [docs/projection-libraries.md](docs/projection-libraries.md) for the evaluation and the conditions that would change it.
+
 Conversion is inverse sampling: each output pixel inverts the target projection to (λ, φ), forwards into the source projection, and samples the source mip pyramid at the level matching the minification footprint, so per-pixel cost is O(1) at any source resolution. See `src/reproject/projections.jank` and `src/reproject/convert.jank`.
 
 Large resolutions: interaction is preview-resolution independent of source size (preview source capped at 1024px, interactive convert at 1280px, gallery thumbnails at 256px). Full-resolution export (width slider to 16384px) converts in horizontal bands of at most ~2M pixels and streams through the kit PNG writer, so peak output memory is bounded independent of output height. `projection-converter-cli.com bench [width] [out.png]` exports a huge synthetic source for timing/memory measurement.
