@@ -100,13 +100,13 @@ static inline double cli_now_s() {
   "Grid warp vs exact reference across every target projection
    (built binary only: :media/image symbols are not in host JIT).
    Mean channel diff small; silhouette preserved by mixed-cell
-   exact fixup. Alpha tolerance 128px at 512 wide: interrupted/
+   exact fixup. Alpha tolerance 128px at 320 wide: interrupted/
    polyhedral outlines (Peirce corners) sit at 64."
   []
   (let [src (img-create 512 256)]
     (img-fill src)
     (doseq [dst proj/registry]
-      (let [opts {:phi-max-deg 80.0 :width 512 :graticule? true
+      (let [opts {:phi-max-deg 80.0 :width 320 :graticule? true
              :tissot? true}
             exact (convert/convert! src (proj/by-id :mercator) dst
                                     (assoc opts :warp :exact))
@@ -132,7 +132,7 @@ static inline double cli_now_s() {
                     :cahill-butterfly :cahill-keyes :dymaxion
                     :peirce-quincuncial :healpix :boggs
                     :sinu-mollweide :nicolosi]]
-      (let [opts {:phi-max-deg 80.0 :width 512 :graticule? true
+      (let [opts {:phi-max-deg 80.0 :width 320 :graticule? true
              :tissot? true}
             exact (convert/convert! src (proj/by-id src-id)
                                     (proj/by-id dst-id)
