@@ -80,6 +80,31 @@ static inline double cli_now_s() {
                    (pr-str extra))
           (throw (ex-info "checks failed" {}))))))
 
+(defn warp-checks
+  "Grid warp vs exact reference across every target projection
+   (built binary only: :media/image symbols are not in host JIT).
+   Mean channel diff small; silhouette preserved by mixed-cell
+   exact fixup."
+  []
+  (let [src (img-create 512 256)]
+    (img-fill src)
+    (doseq [dst proj/registry]
+      (let [opts {:phi-max-deg 80.0 :width 512 :graticule? true}
+            exact (convert/convert! src (proj/by-id :mercator) dst
+                                    (assoc opts :warp :exact))
+            grid (convert/convert! src (proj/by-id :mercator) dst
+                                   (assoc opts :warp :grid))]
+        (when-not (< (diff-mean exact grid) 2.0)
+          (throw (ex-info (str "grid mean diff too large: " (:id dst)
+                               " " (diff-mean exact grid)) {})))
+        (when-not (< (diff-alpha exact grid) 64)
+          (throw (ex-info (str "grid alpha mismatch too large: " (:id dst)
+                               " " (diff-alpha exact grid)) {})))
+        (img-release exact)
+        (img-release grid)))
+    (img-release src)
+    (println "warp checks passed:" (count proj/registry) "targets")))
+
 (defn- find-proj [id-str fallback]
   (if id-str
     (or (proj/by-id (keyword id-str))
@@ -160,7 +185,7 @@ static inline double cli_now_s() {
                 (img-release grid)))
             (img-release exact)))
         (img-release src))
-      "checks" (checks)
+      "checks" (do (checks) (warp-checks))
       (println "usage: list | bench [width] [out.png] [--exact] | bench-compare [width]"
                "| convert <in> <out.png> [source-id] [target-id] [lat-extent-deg]"
                "[--graticule] [--exact] [--authalic] | checks"))))
