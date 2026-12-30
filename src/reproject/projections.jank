@@ -1533,17 +1533,28 @@
                    (* 4.0 phi phi (- yn (sin phi)))
                    (* 2.0 pi phi)
                    (- (* pi pi yn))))
-            phi (loop [lo (if (>= y 0.0) 0.0 (- half-pi))
-                       hi (if (>= y 0.0) half-pi 0.0)
-                       flo (f (if (>= y 0.0) 0.0 (- half-pi)))
-                       i 0]
-                  (if (>= i 80)
-                    (/ (+ lo hi) 2.0)
-                    (let [mid (/ (+ lo hi) 2.0)
-                          fm (f mid)]
-                      (if (= (neg? flo) (neg? fm))
-                        (recur mid hi fm (inc i))
-                        (recur lo mid flo (inc i))))))]
+            ;; f(pole) = 0 always, so bracket by scanning from
+            ;; the equator outward for the interior sign change.
+            phi (let [sign (if (>= y 0.0) 1.0 -1.0)
+                      bracket (loop [i 1 prev 0.0 fprev (f 0.0)]
+                                (if (> i 180)
+                                  nil
+                                  (let [phi (* sign half-pi (/ i 180.0))
+                                        fv (f phi)]
+                                    (if (not= (neg? fprev) (neg? fv))
+                                      [prev phi fprev]
+                                      (recur (inc i) phi fv)))))]
+                  (if (nil? bracket)
+                    (* sign half-pi)
+                    (let [[lo hi flo] bracket]
+                      (loop [lo lo hi hi flo flo i 0]
+                        (if (>= i 60)
+                          (/ (+ lo hi) 2.0)
+                          (let [mid (/ (+ lo hi) 2.0)
+                                fm (f mid)]
+                            (if (= (neg? flo) (neg? fm))
+                              (recur mid hi fm (inc i))
+                              (recur lo mid flo (inc i)))))))))]
         [lam phi]))))
 
 ;; --- Van der Grinten I (1904) ---------------------------------------
