@@ -16,6 +16,8 @@ jobs:
       test-command: |
         "$JANK_BIN" -I "$KIT_DIR/cpp" --module-path src:test:$KIT_DIR/src run-main reproject.projections-test
         "$JANK_BIN" -I "$KIT_DIR/cpp" --module-path src:test:$KIT_DIR/src run-main reproject.core-test
+        ./target/projection-converter-cli.com checks
+        ./target/projection-converter-cli.com bench-compare 1024
         "$JANK_BIN" -I "$KIT_DIR/cpp" --module-path src:test:$KIT_DIR/src run-main reproject.gui-acceptance-test
   smoke-linux:
     needs: build
