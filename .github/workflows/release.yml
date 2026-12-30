@@ -14,6 +14,7 @@ jobs:
     with:
       artifact-name: projection-ape
       test-command: |
+        "$JANK_BIN" -I "$KIT_DIR/cpp" --module-path src:test:$KIT_DIR/src run-main reproject.projections-test
         "$JANK_BIN" -I "$KIT_DIR/cpp" --module-path src:test:$KIT_DIR/src run-main reproject.core-test
         "$JANK_BIN" -I "$KIT_DIR/cpp" --module-path src:test:$KIT_DIR/src run-main reproject.gui-acceptance-test
   smoke-linux:
