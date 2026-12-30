@@ -18,8 +18,11 @@
    mapping only at coarse grid nodes (default every 16px) and the
    kit batch warp interpolates source UV in C++ per pixel, so
    boundary crossings are O(grid nodes), not O(pixels). Cells
-   straddling the outline (mixed-valid nodes) are exact-rendered
-   over the warp result, preserving the silhouette.
+   straddling the outline (mixed-valid nodes) or a UV discontinuity
+   (antimeridian/polar seam: adjacent nodes with |du| or |dv| > 0.5,
+   where interpolation would smear across the source) are
+   exact-rendered per pixel over the warp result — O(perimeter)
+   cells, preserving silhouette and seam.
 
    Export is banded: horizontal bands of at most ~2M pixels are
    converted and streamed through the kit PNG writer, so peak
@@ -130,7 +133,7 @@
                           step-x step-y (:level ctx)
                           (if (:grat? ctx) graticule-pixel 0)
                           (* 15.0 proj/deg) (:threshold ctx))
-        valid (atom [])]
+        nodes (atom [])]
     (loop [gy 0]
       (when (< gy rows)
         (loop [gx 0]
@@ -138,7 +141,7 @@
             (let [px (long (round (* gx step-x)))
                   py (+ y0 (long (round (* gy step-y))))
                   uv (pixel-uv ctx px py)]
-              (swap! valid conj (boolean uv))
+              (swap! nodes conj uv)
               (if uv
                 (let [[u v lam phi] uv]
                   (warp-node warp gx gy u v lam phi true))
@@ -146,20 +149,29 @@
             (recur (inc gx))))
         (recur (inc gy))))
     (let [band (warp-render warp)
-          valid @valid
-          node-valid (fn [gx gy] (nth valid (+ (* gy cols) gx)))]
-      ;; Exact fixup for outline cells: any cell whose four nodes
-      ;; are not unanimously valid/invalid.
+          nodes @nodes
+          node-at (fn [gx gy] (nth nodes (+ (* gy cols) gx)))
+          ;; Seam trap: adjacent valid nodes jumping more than half
+          ;; the source frame in u or v straddle the antimeridian
+          ;; or a pole; bilinear UV there samples the whole map.
+          seam? (fn [corners]
+                  (let [uvs (filter identity corners)]
+                    (boolean
+                     (some (fn [[[u1 v1] [u2 v2]]]
+                             (or (> (fabs (- u1 u2)) 0.5)
+                                 (> (fabs (- v1 v2)) 0.5)))
+                           (for [a uvs b uvs :when (not= a b)] [a b])))))]
+      ;; Exact fixup for outline/seam cells.
       (loop [gy 0]
         (when (< (inc gy) rows)
           (loop [gx 0]
             (when (< (inc gx) cols)
-              (let [n (count (filter identity
-                                     [(node-valid gx gy)
-                                      (node-valid (inc gx) gy)
-                                      (node-valid gx (inc gy))
-                                      (node-valid (inc gx) (inc gy))]))]
-                (when (and (pos? n) (< n 4))
+              (let [corners [(node-at gx gy)
+                             (node-at (inc gx) gy)
+                             (node-at gx (inc gy))
+                             (node-at (inc gx) (inc gy))]
+                    n (count (filter identity corners))]
+                (when (or (and (pos? n) (< n 4)) (seam? corners))
                   (loop [py (+ y0 (long (floor (* gy step-y))))]
                     (when (< py (min y1 (+ y0 (long (ceil (* (inc gy) step-y))))))
                       (loop [px (long (floor (* gx step-x)))]

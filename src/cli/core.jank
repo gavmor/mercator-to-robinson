@@ -102,8 +102,36 @@ static inline double cli_now_s() {
                                " " (diff-alpha exact grid)) {})))
         (img-release exact)
         (img-release grid)))
+    ;; Seam/polar traps: non-Mercator sources whose UV field wraps
+    ;; the antimeridian or folds at poles/outline (orthographic,
+    ;; sinusoidal, hammer) into azimuthal/pseudocylindrical
+    ;; targets. Interrupted projections are not in the registry
+    ;; yet; when added they belong in this list (their lobes are
+    ;; the same mixed-validity/seam shape).
+    (doseq [src-id [:equirectangular :sinusoidal :orthographic
+                    :hammer :stereographic]
+            dst-id [:robinson :orthographic :mollweide
+                    :lambert-azimuthal :winkel-tripel]]
+      (let [opts {:phi-max-deg 80.0 :width 512 :graticule? true}
+            exact (convert/convert! src (proj/by-id src-id)
+                                    (proj/by-id dst-id)
+                                    (assoc opts :warp :exact))
+            grid (convert/convert! src (proj/by-id src-id)
+                                   (proj/by-id dst-id)
+                                   (assoc opts :warp :grid))]
+        (when-not (< (diff-mean exact grid) 2.0)
+          (throw (ex-info (str "seam/polar grid mean diff too large: "
+                               src-id "->" dst-id " "
+                               (diff-mean exact grid)) {})))
+        (when-not (< (diff-alpha exact grid) 64)
+          (throw (ex-info (str "seam/polar grid alpha mismatch: "
+                               src-id "->" dst-id " "
+                               (diff-alpha exact grid)) {})))
+        (img-release exact)
+        (img-release grid)))
     (img-release src)
-    (println "warp checks passed:" (count proj/registry) "targets")))
+    (println "warp checks passed:" (count proj/registry)
+             "targets + 25 seam/polar pairs")))
 
 (defn- find-proj [id-str fallback]
   (if id-str
