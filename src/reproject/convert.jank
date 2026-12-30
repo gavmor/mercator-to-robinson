@@ -304,9 +304,27 @@
       (let [r (max 0.6 (* (get stroke :radius-deg 1.0) proj/deg
                           px-per-rad))
             color (:color stroke)
-            pts (mapv (fn [[lam phi]]
-                        (tissot-point-px ctx lam phi))
-                      (:points stroke))]
+            ;; densify segments (~2deg steps) so wide segments in
+            ;; azimuthal/interrupted frames still stamp; cut jumps
+            ;; between adjacent densified points are skipped below.
+            pts (let [raw (:points stroke)
+                      dense (loop [k 0 acc []]
+                              (if (>= k (dec (count raw)))
+                                (conj acc (last raw))
+                                (let [[lam1 phi1] (nth raw k)
+                                      [lam2 phi2] (nth raw (inc k))
+                                      steps (max 1 (long (ceil (/ (max (fabs (- lam2 lam1))
+                                                                       (fabs (- phi2 phi1)))
+                                                                  (* 2.0 proj/deg)))))]
+                                  (recur (inc k)
+                                         (into acc
+                                               (map (fn [s]
+                                                      [(+ lam1 (* (/ s steps) (- lam2 lam1)))
+                                                       (+ phi1 (* (/ s steps) (- phi2 phi1)))])
+                                                    (range steps)))))))]
+                  (mapv (fn [[lam phi]]
+                          (tissot-point-px ctx lam phi))
+                        dense))]
         (when (= 1 (count pts))
           (when-let [[px py] (first pts)]
             (stamp-disc! band w band-h y0 px py r color)))
