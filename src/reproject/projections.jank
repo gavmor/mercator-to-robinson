@@ -429,7 +429,7 @@
                  (when (> d 0.05)
                    [(/ (* (cos phi) (sin lam)) d) (/ (sin phi) d)])))
     :inverse (fn [x y]
-               [(atan x) (atan (/ y (sqrt (+ 1.0 (* x x)))))]))}])
+               [(atan x) (atan (/ y (sqrt (+ 1.0 (* x x)))))])}])
 
 ;; --- Conic (standard parallels 20/60, origin 0) ----------------------
 
