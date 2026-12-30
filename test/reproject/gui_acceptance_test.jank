@@ -1,10 +1,10 @@
 (ns reproject.gui-acceptance-test
-  "GUI acceptance (kit.test-driver, null backend): sample auto-loads
+  "GUI acceptance (kit.imgui-te / Dear ImGui Test Engine, null backend): sample auto-loads
    with gallery thumbnails, gallery click converts to Mollweide,
    graticule and Tissot toggles reconvert, save writes PNG."
   (:include "cstdlib")
   (:require [clojure.string :as str]
-            [kit.test-driver :as td]))
+            [kit.imgui-te :as td]))
 
 (defn- getenv-str [k]
   (let [p (cpp/std.getenv (str k))]
@@ -19,7 +19,7 @@
                     {:result res}))))
 
 (defn- labels []
-  (mapv :label (check! (td/visible-widgets) "visible-widgets")))
+  (mapv :label (check! (td/visible-texts) "visible-texts")))
 
 (defn- assert-label! [substr]
   (let [ls (labels)]
@@ -35,7 +35,7 @@
 
 (defn -main [& _args]
   (let [bin (or (getenv-str "PROJECTION_BIN")
-                "./target/projection-converter.com")]
+                "./target/projection-converter-te.com")]
     (println "GUI acceptance against" bin)
     (check! (td/connect-process! {:binary bin :backend :null})
             "connect-process!")

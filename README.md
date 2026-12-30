@@ -1,6 +1,6 @@
 # projection-converter
 
-Convert a world map image between standard map projections, easily: load, pick, save PNG. A [cljn-cosmo](https://github.com/gavmor/cljn-cosmo) kit app (kit 0.5.5, `:media/image` + `:ui/file-dialog` capabilities); GUI and CLI are Cosmopolitan APE binaries for Linux/macOS/Windows. It began as a Mercator→Robinson converter.
+Convert a world map image between standard map projections, easily: load, pick, save PNG. A [cljn-cosmo](https://github.com/gavmor/cljn-cosmo) kit app (kit 0.5.7, `:media/image` + `:ui/file-dialog` capabilities); GUI and CLI are Cosmopolitan APE binaries for Linux/macOS/Windows. It began as a Mercator→Robinson converter.
 
 ![GUI: before/after previews and the projection thumbnail gallery](docs/screenshots/gui.png)
 
@@ -46,6 +46,6 @@ Large resolutions: interaction is preview-resolution independent of source size 
 
 ## Build
 
-`app.edn` declares both binaries; CI calls the kit's reusable `build-app.yml`, runs core tests (forward values vs PROJ reference, round-trips) plus a test-driver GUI acceptance (gallery click → convert → graticule/Tissot → save), smokes Linux/macOS/Windows, and releases APEs on green main.
+`app.edn` declares the binaries; CI calls the kit's reusable `build-app.yml`, runs core tests (forward values vs PROJ reference, round-trips) plus an ImGui Test Engine GUI acceptance (test-only `projection-converter-te.com`, not in releases) (gallery click → convert → graticule/Tissot → save), smokes Linux/macOS/Windows, and releases APEs on green main.
 
 Domain safety: every inverse rejects out-of-outline points instead of folding them back onto the globe, asin/acos arguments are clamped against polar floating-point creep, and the iterative Mollweide/Eckert IV forwards use bracketed Newton so they cannot stall at the poles. Robinson uses PROJ's cubic spline coefficients rather than linear table interpolation (which drifts up to 0.0024 frame units from PROJ near the poles). Core tests cover a full-frame ghosting grid, outline corners, poles, and near-poles for all 33 projections. `--authalic` treats the target's spherical latitude as authalic and converts to WGS84 geodetic latitude before sampling the source, for compositing against geodetic/Web-Mercator data.

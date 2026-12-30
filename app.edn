@@ -1,8 +1,13 @@
 {:app/name "projection-converter"
- :kit/version "0.5.5"
+ :kit/version "0.5.7"
  :binaries
  [{:name "projection-converter" :kind :gui :entry studio.core
-   :capabilities #{:ui/core :ui/test-driver :ui/file-dialog :media/image}}
+   :capabilities #{:ui/core :ui/file-dialog :media/image}}
+  ;; Test-only build: Dear ImGui Test Engine license keeps it out of
+  ;; release APEs; CI acceptance drives this binary, release uploads
+  ;; only projection-converter.com + CLI.
+  {:name "projection-converter-te" :kind :gui :entry studio.core
+   :capabilities #{:ui/core :ui/imgui-test-engine :ui/file-dialog :media/image}}
   {:name "projection-converter-cli" :kind :console :entry cli.core
    :capabilities #{:media/image}}]
  :source-paths ["src"]
