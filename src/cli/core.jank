@@ -104,8 +104,9 @@ static inline double cli_now_s() {
    Mean channel diff small; silhouette preserved by mixed-cell
    exact fixup. Alpha tolerance 128px: interrupted/polyhedral
    outlines (Peirce corners) sat at 64 at 320 wide.
-   CI budget (release ran >1h): 256 wide (0.64x the pixels of
-   320; grid step 16 still gives 16x~8 cells, plenty to exercise
+   CI budget: warp-checks measured 43min at 160 wide in CI
+   (exact renders dominate), so 160 wide (0.39x the pixels;
+   grid step 16 still gives 10x~5 cells, plenty to exercise
    interpolation + mixed-cell fixup), graticule on but tissot
    off -- tissot is stamped identically over both engines after
    the warp, so it cannot show a warp diff, only mask one.
@@ -114,7 +115,7 @@ static inline double cli_now_s() {
   (let [src (img-create 512 256)]
     (img-fill src)
     (doseq [dst proj/registry]
-      (let [opts {:phi-max-deg 80.0 :width 256 :graticule? true}
+      (let [opts {:phi-max-deg 80.0 :width 160 :graticule? true}
             exact (convert/convert! src (proj/by-id :mercator) dst
                                     (assoc opts :warp :exact))
             grid (convert/convert! src (proj/by-id :mercator) dst
@@ -136,15 +137,16 @@ static inline double cli_now_s() {
     ;; cahill-butterfly duplicates waterman geometry, and
     ;; mollweide/lambert-azimuthal/nicolosi are smooth targets
     ;; already covered as Mercator-source targets above; the
-    ;; seam risk lives in the interrupted/polyhedral lobes, all
-    ;; of which stay. 5 sources x 9 targets = 45 pairs (was 65).
-    (doseq [src-id [:equirectangular :sinusoidal :orthographic
-                    :hammer :stereographic]
+    ;; seam risk lives in the interrupted/polyhedral lobes.
+    ;; 3 sources x 9 targets = 27 pairs (was 65, then 45):
+    ;; equirectangular (antimeridian), orthographic (horizon),
+    ;; hammer (outline fold) are the distinct UV-wrap shapes.
+    (doseq [src-id [:equirectangular :orthographic :hammer]
             dst-id [:robinson :orthographic
                     :waterman-butterfly :cahill-keyes :dymaxion
                     :peirce-quincuncial :healpix :boggs
                     :sinu-mollweide]]
-      (let [opts {:phi-max-deg 80.0 :width 256 :graticule? true}
+      (let [opts {:phi-max-deg 80.0 :width 160 :graticule? true}
             exact (convert/convert! src (proj/by-id src-id)
                                     (proj/by-id dst-id)
                                     (assoc opts :warp :exact))
@@ -163,7 +165,7 @@ static inline double cli_now_s() {
         (img-release grid)))
     (img-release src)
     (println "warp checks passed:" (count proj/registry)
-             "targets + 45 seam/polar pairs at 256 wide")))
+             "targets + 27 seam/polar pairs at 160 wide")))
 
 (defn layer-checks
   "Drawing layer: a spherical stroke stamps into two different
