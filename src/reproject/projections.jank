@@ -177,8 +177,12 @@
 (defn- robinson-lat-at-y [y]
   ;; y normalized by 1.3523; caller guards |y| <= 1.000001 (PROJ).
   (let [ay (min 1.0 (fabs y))
+        ;; Largest interval whose start <= ay (PROJ's choice):
+        ;; at exact table nodes the previous interval's cubic
+        ;; does not quite reach the node value.
         idx (loop [i 0]
-              (if (or (>= i 17) (<= ay (nth robinson-table-y (inc i))))
+              (if (or (>= i 17)
+                      (< ay (nth robinson-table-y (inc i))))
                 i
                 (recur (inc i))))
         coefs (nth robinson-y-coefs idx)
