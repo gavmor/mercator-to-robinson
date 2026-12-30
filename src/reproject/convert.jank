@@ -8,6 +8,15 @@
    domain stay transparent. Optional graticule overlay bakes
    15-degree lines into the output.
 
+   Two engines: :exact evaluates the inverse mapping per pixel in
+   jank (correctness reference/fallback); :grid (default) is the
+   GDAL-style approximate transformer — jank evaluates the exact
+   mapping only at coarse grid nodes (default every 16px) and the
+   kit batch warp interpolates source UV in C++ per pixel, so
+   boundary crossings are O(grid nodes), not O(pixels). Cells
+   straddling the outline (mixed-valid nodes) are exact-rendered
+   over the warp result, preserving the silhouette.
+
    Export is banded: horizontal bands of at most ~2M pixels are
    converted and streamed through the kit PNG writer, so peak
    output memory is bounded independent of output height."
@@ -17,16 +26,19 @@
   (:refer-global :rename {image.load img-load
                           image.create img-create
                           image.width img-width
-                          image.height img-height
                           image.build_mip img-build-mip
                           image.sample_level img-sample-level
                           image.set_pixel img-set-pixel
                           image.release img-release
                           image.last_error img-last-error
+                          image.warp_create warp-create
+                          image.warp_node warp-node
+                          image.warp_render warp-render
                           image.png_writer_open png-open
                           image.png_writer_rows png-rows
                           image.png_writer_close png-close
                           std.fabs fabs std.floor floor
+                          std.ceil ceil
                           std.log log std.round round}))
 
 (def ^:private graticule-pixel
@@ -44,45 +56,125 @@
     0
     (max 0 (long (round (/ (log (/ src-w out-w)) (log 2.0)))))))
 
-(defn convert-band!
-  "Convert output rows [y0 y1) into a new band handle.
-   opts: {:phi-max-deg 80 :width w :graticule? false}"
-  [src src-proj dst-proj opts y0 y1]
+(defn- context [src src-proj dst-proj opts]
   (let [phi-max (get opts :phi-max-deg 80.0)
         w (get opts :width (img-width src))
         h (proj/output-height dst-proj phi-max w)
         [dxmin dxmax dymin dymax] (proj/extent dst-proj phi-max)
-        [sxmin sxmax symin symax] (proj/extent src-proj phi-max)
-        grat? (get opts :graticule? false)
-        threshold (* 1.4 (/ (- dxmax dxmin) w))
-        level (mip-level (img-width src) w)
-        band (img-create w (- y1 y0))]
-    (img-build-mip src)
+        [sxmin sxmax symin symax] (proj/extent src-proj phi-max)]
+    {:src src :src-proj src-proj :dst-proj dst-proj
+     :w w :h h
+     :dxmin dxmin :dxmax dxmax :dymin dymin :dymax dymax
+     :sxmin sxmin :sxmax sxmax :symin symin :symax symax
+     :grat? (get opts :graticule? false)
+     :threshold (* 1.4 (/ (- dxmax dxmin) w))
+     :level (mip-level (img-width src) w)}))
+
+(defn- pixel-uv
+  "Exact inverse mapping at output pixel (px,py):
+   [u v lam phi] or nil outside either domain."
+  [{:keys [src-proj dst-proj w h dxmin dxmax dymin dymax
+           sxmin sxmax symin symax]} px py]
+  (let [x (+ dxmin (* (/ (+ px 0.5) w) (- dxmax dxmin)))
+        y (- dymax (* (/ (+ py 0.5) h) (- dymax dymin)))
+        ll (proj/inverse dst-proj x y)]
+    (when ll
+      (let [[lam phi] ll
+            xy (proj/forward src-proj lam phi)]
+        (when xy
+          (let [[sx sy] xy
+                u (/ (- sx sxmin) (- sxmax sxmin))
+                v (/ (- symax sy) (- symax symin))]
+            (when (and (>= u 0.0) (<= u 1.0)
+                       (>= v 0.0) (<= v 1.0))
+              [u v lam phi])))))))
+
+(defn- exact-pixel [ctx px py]
+  (when-let [[u v lam phi] (pixel-uv ctx px py)]
+    (if (and (:grat? ctx)
+             (near-graticule? lam phi (:threshold ctx)))
+      graticule-pixel
+      (img-sample-level (:src ctx) u v (:level ctx)))))
+
+(defn- exact-band! [ctx y0 y1]
+  (let [band (img-create (:w ctx) (- y1 y0))]
     (loop [py y0]
       (when (< py y1)
-        (let [y (- dymax (* (/ (+ py 0.5) h) (- dymax dymin)))]
-          (loop [px 0]
-            (when (< px w)
-              (let [x (+ dxmin (* (/ (+ px 0.5) w) (- dxmax dxmin)))
-                    ll (proj/inverse dst-proj x y)]
-                (when ll
-                  (let [[lam phi] ll
-                        xy (proj/forward src-proj lam phi)]
-                    (when xy
-                      (let [[sx sy] xy
-                            u (/ (- sx sxmin) (- sxmax sxmin))
-                            v (/ (- symax sy) (- symax symin))]
-                        (when (and (>= u 0.0) (<= u 1.0)
-                                   (>= v 0.0) (<= v 1.0))
-                          (img-set-pixel
-                           band px (- py y0)
-                           (if (and grat?
-                                    (near-graticule? lam phi threshold))
-                             graticule-pixel
-                             (img-sample-level src u v level)))))))))
-              (recur (inc px)))))
+        (loop [px 0]
+          (when (< px (:w ctx))
+            (when-let [packed (exact-pixel ctx px py)]
+              (img-set-pixel band px (- py y0) packed))
+            (recur (inc px))))
         (recur (inc py))))
     band))
+
+(defn- grid-band! [ctx opts y0 y1]
+  (let [w (:w ctx)
+        band-h (- y1 y0)
+        step (get opts :grid-step 16)
+        cols (inc (long (ceil (/ (max 0 (dec w)) step))))
+        rows (inc (long (ceil (/ (max 0 (dec band-h)) step))))
+        ;; Actual node spacing so the last node sits exactly on
+        ;; the last pixel (no partial-cell distortion).
+        step-x (if (> cols 1) (/ (double (dec w)) (dec cols)) 1.0)
+        step-y (if (> rows 1) (/ (double (dec band-h)) (dec rows)) 1.0)
+        warp (warp-create (:src ctx) w band-h cols rows
+                          step-x step-y (:level ctx)
+                          (if (:grat? ctx) graticule-pixel 0)
+                          (* 15.0 proj/deg) (:threshold ctx))
+        valid (atom [])]
+    (loop [gy 0]
+      (when (< gy rows)
+        (loop [gx 0]
+          (when (< gx cols)
+            (let [px (long (round (* gx step-x)))
+                  py (+ y0 (long (round (* gy step-y))))
+                  uv (pixel-uv ctx px py)]
+              (swap! valid conj (boolean uv))
+              (if uv
+                (let [[u v lam phi] uv]
+                  (warp-node warp gx gy u v lam phi true))
+                (warp-node warp gx gy 0.0 0.0 0.0 0.0 false)))
+            (recur (inc gx))))
+        (recur (inc gy))))
+    (let [band (warp-render warp)
+          valid @valid
+          node-valid (fn [gx gy] (nth valid (+ (* gy cols) gx)))]
+      ;; Exact fixup for outline cells: any cell whose four nodes
+      ;; are not unanimously valid/invalid.
+      (loop [gy 0]
+        (when (< (inc gy) rows)
+          (loop [gx 0]
+            (when (< (inc gx) cols)
+              (let [n (count (filter identity
+                                     [(node-valid gx gy)
+                                      (node-valid (inc gx) gy)
+                                      (node-valid gx (inc gy))
+                                      (node-valid (inc gx) (inc gy))]))]
+                (when (and (pos? n) (< n 4))
+                  (loop [py (+ y0 (long (floor (* gy step-y))))]
+                    (when (< py (min y1 (+ y0 (long (ceil (* (inc gy) step-y))))))
+                      (loop [px (long (floor (* gx step-x)))]
+                        (when (< px (min w (long (ceil (* (inc gx) step-x)))))
+                          (img-set-pixel
+                           band px (- py y0)
+                           (or (exact-pixel ctx px py) 0))
+                          (recur (inc px))))
+                      (recur (inc py))))))
+              (recur (inc gx))))
+          (recur (inc gy))))
+      band)))
+
+(defn convert-band!
+  "Convert output rows [y0 y1) into a new band handle.
+   opts: {:phi-max-deg 80 :width w :graticule? false
+          :warp :grid|:exact :grid-step 16}"
+  [src src-proj dst-proj opts y0 y1]
+  (let [ctx (context src src-proj dst-proj opts)]
+    (img-build-mip src)
+    (if (= :exact (get opts :warp :grid))
+      (exact-band! ctx y0 y1)
+      (grid-band! ctx opts y0 y1))))
 
 (defn convert!
   "Whole conversion into one handle (previews/thumbnails)."

@@ -2,7 +2,9 @@
   "projection-converter CLI:
      list
      convert <in> <out.png> [source-id] [target-id] [lat-extent-deg]
-             [--graticule]
+             [--graticule] [--exact]
+     bench [width] [out.png] [--exact]
+     bench-compare [width]
      checks
    Defaults: mercator -> robinson, extent 80."
   (:require [reproject.projections :as proj]
@@ -12,7 +14,16 @@
   (:refer-global :rename {std.stod stod std.fabs fabs
                           image.create img-create
                           image.fill_synthetic img-fill
+                          image.diff_mean diff-mean
+                          image.diff_max diff-max
+                          image.diff_alpha_mismatch diff-alpha
                           image.release img-release}))
+(cpp/raw "
+#include <ctime>
+static inline double cli_now_s() {
+  return static_cast<double>(std::clock()) / CLOCKS_PER_SEC;
+}
+")
 
 (defn- near? [a b eps] (< (fabs (- a b)) eps))
 
@@ -86,11 +97,13 @@
       "convert"
       (let [src (find-proj c (proj/by-id :mercator))
             dst (find-proj d (proj/by-id :robinson))
-            phi-max (if (and e (not= e "--graticule")) (stod e) 80.0)
+            phi-max (if (and e (not (contains? #{"--graticule" "--exact"} e)))
+                      (stod e) 80.0)
             grat? (boolean (some #(= "--graticule" %) args))
+            warp (if (some #(= "--exact" %) args) :exact :grid)
             [tag w h] (convert/convert-file!
                        a b src dst {:phi-max-deg phi-max
-                                    :graticule? grat?})]
+                                    :graticule? grat? :warp warp})]
         (if (= tag :ok)
           (println "wrote" b (str w "x" h)
                    (str "(" (:name src) " -> " (:name dst) ")"))
@@ -107,12 +120,45 @@
                            (proj/by-id :mercator)
                            (proj/by-id :winkel-tripel)
                            {:phi-max-deg 80.0 :width w
-                            :graticule? true})]
+                            :graticule? true
+                            :warp (if (some #(= "--exact" %) args)
+                                    :exact :grid)})]
           (img-release src)
           (if (= tag :ok)
             (println "bench wrote" (or b "/tmp/bench-out.png")
                      (str ow "x" oh) "from synthetic" (str w "x" (quot w 2)))
             (throw (ex-info (str "bench failed: " ow) {})))))
+      "bench-compare"
+      ;; Exact vs grid warp on a synthetic source, several target
+      ;; families (azimuthal edges included): time + pixel diffs.
+      (let [w (if a (long (stod a)) 4096)
+            src (img-create w (quot w 2))]
+        (img-fill src)
+        (doseq [dst-id [:robinson :winkel-tripel :mollweide
+                        :orthographic :hammer :lambert-conformal-conic]]
+          (let [dst (proj/by-id dst-id)
+                opts {:phi-max-deg 80.0 :width w :graticule? true}
+                t0 (cpp/cli_now_s)
+                exact (convert/convert! src (proj/by-id :mercator) dst
+                                        (assoc opts :warp :exact))
+                t1 (cpp/cli_now_s)]
+            (println (name dst-id) "exact"
+                     (format "{:.2f}s" (- t1 t0)))
+            (doseq [step [32 16 8]]
+              (let [t2 (cpp/cli_now_s)
+                    grid (convert/convert! src (proj/by-id :mercator) dst
+                                           (assoc opts :warp :grid
+                                                  :grid-step step))
+                    t3 (cpp/cli_now_s)]
+                (println (name dst-id) "grid" step
+                         (format "{:.2f}s" (- t3 t2))
+                         "mean-diff" (format "{:.3f}" (diff-mean exact grid))
+                         "max-diff" (diff-max exact grid)
+                         "alpha-mismatch" (diff-alpha exact grid))
+                (img-release grid)))
+            (img-release exact)))
+        (img-release src))
       "checks" (checks)
-      (println "usage: list | bench [width] [out.png] | convert <in> <out.png> [source-id]"
-               "[target-id] [lat-extent-deg] [--graticule] | checks"))))
+      (println "usage: list | bench [width] [out.png] [--exact] | bench-compare [width]"
+               "| convert <in> <out.png> [source-id] [target-id] [lat-extent-deg]"
+               "[--graticule] [--exact] | checks"))))

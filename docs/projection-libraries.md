@@ -26,3 +26,7 @@ Keep the in-app spherical formulas, and leverage the libraries where they are ac
 4. **Revisit PROJ vendoring only if** the app grows CRS/datum/EPSG scope (GeoTIFF input, EPSG codes, datum shifts). At that point it belongs in the kit as an opt-in capability with `ENABLE_TIFF=OFF ENABLE_CURL=OFF`, embedded trimmed `proj.db`, and the sysroot cost paid once — not as an app-local hack.
 
 The maintained surface is 442 lines of formulas with reference-value tests; every vendoring option costs more maintained build machinery than that, for coverage we mostly already have.
+
+## Batch-warp disposition (kit 0.4.17)
+
+The valuable part of the GeographicLib/PROJ batch-wrapper pattern — one interop crossing per chunk, the loop off the GC — is adopted in kit-shaped form: pixels stay behind integer handles, jank fills a coarse source-UV grid with its exact formulas, and C++ (`image.warp_create/warp_node/warp_render`) bilinearly interpolates UV and mip-samples per output pixel. No formulas are duplicated in C++, so the 23-projection set needs no GeographicLib (which lacks most of them) and no PROJ runtime. Exact per-pixel conversion remains the reference/fallback (`--exact`), grid output is validated against it in core tests (all 23 targets) and `bench-compare`, and mixed-valid outline cells are exact-rendered so the silhouette is preserved.
