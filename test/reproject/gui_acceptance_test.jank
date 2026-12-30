@@ -29,7 +29,8 @@
     (println "  ok label:" substr)))
 
 (defn- click! [label]
-  (check! (td/click! label) (str "click " label))
+  ;; TE paths are hierarchical; **/ finds the item in any child window/table.
+  (check! (td/click! (str "**/" label)) (str "click " label))
   (check! (td/step! 6) (str "settle after " label))
   (println "  ok click:" label))
 
@@ -47,7 +48,7 @@
       (assert-label! "Converted Mercator -> Robinson (1280x649)")
       (assert-label! "Projection gallery")
       (assert-label! "Mollweide thumbnail")
-      (check! (td/scroll-to-item! "Mollweide") "scroll Mollweide")
+      (check! (td/scroll-to-item! "**/Mollweide") "scroll Mollweide")
       (click! "Mollweide")
       (assert-label! "After: Mollweide")
       (assert-label! "Converted Mercator -> Mollweide (1280x640)")
@@ -63,7 +64,7 @@
       ;; null backend; later thumbnails (Waterman, Dymaxion, ...)
       ;; exist below the fold and are not asserted visible.
       ;; Draw on view A; stroke is spherical, synced to view B.
-      (check! (td/drag! "Drawing canvas A" 90.0 25.0) "drag canvas A")
+      (check! (td/drag! "**/Drawing canvas A" 90.0 25.0) "drag canvas A")
       (check! (td/step! 8) "settle after drag")
       (assert-label! "Strokes: 1")
       (click! "Undo stroke")
