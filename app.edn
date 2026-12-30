@@ -1,5 +1,5 @@
 {:app/name "projection-converter"
- :kit/version "0.5.3"
+ :kit/version "0.5.4"
  :binaries
  [{:name "projection-converter" :kind :gui :entry studio.core
    :capabilities #{:ui/core :ui/test-driver :ui/file-dialog :media/image}}
