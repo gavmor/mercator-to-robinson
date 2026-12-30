@@ -53,8 +53,12 @@
       (assert-label! "After: Mollweide")
       (assert-label! "Converted Mercator -> Mollweide (1280x640)")
       (assert-label! "View B: Orthographic")
-      (assert-label! "Base layer")
-      (assert-label! "Drawing layer")
+      ;; checkbox labels are items, not visible-texts
+      (doseq [l ["Base layer" "Drawing layer" "Graticule layer"
+                 "Tissot layer"]]
+        (when-not (check! (td/exists? (str "**/" l)) (str "exists " l))
+          (throw (ex-info (str "item missing: " l) {})))
+        (println "  ok item:" l))
       (assert-label! "Strokes: 0")
       (click! "Graticule layer")
       (assert-label! "Converted Mercator -> Mollweide")
