@@ -24,7 +24,8 @@
    kit batch warp interpolates source UV in C++ per pixel, so
    boundary crossings are O(grid nodes), not O(pixels). Cells
    straddling the outline (mixed-valid nodes) or a UV discontinuity
-   (antimeridian/polar seam: adjacent nodes with |du| or |dv| > 0.5,
+   (antimeridian/polar/interrupted-lobe seam: adjacent nodes
+   jumping in UV or lambda/phi,
    where interpolation would smear across the source) are
    exact-rendered per pixel over the warp result — O(perimeter)
    cells, preserving silhouette and seam.
@@ -163,11 +164,21 @@
           ;; the source frame in u or v straddle the antimeridian
           ;; or a pole; bilinear UV there samples the whole map.
           seam? (fn [corners]
+                  ;; UV jump, or lambda/phi jump: interrupted lobes
+                  ;; (Waterman) can put valid nodes from different
+                  ;; lobes in one cell with UV jump under 0.5, and
+                  ;; bilinear interpolation then paints across the
+                  ;; cut. Lambda/phi discontinuity is the direct
+                  ;; signal; thresholds sit well above legitimate
+                  ;; node-to-node change at grid step 16.
                   (let [uvs (filter identity corners)]
                     (boolean
-                     (some (fn [[[u1 v1] [u2 v2]]]
-                             (or (> (fabs (- u1 u2)) 0.5)
-                                 (> (fabs (- v1 v2)) 0.5)))
+                     (some (fn [[[u1 v1 lam1 phi1]
+                                 [u2 v2 lam2 phi2]]]
+                             (or (> (fabs (- u1 u2)) 0.2)
+                                 (> (fabs (- v1 v2)) 0.2)
+                                 (> (fabs (- lam1 lam2)) 0.5)
+                                 (> (fabs (- phi1 phi2)) 0.5)))
                            (for [a uvs b uvs :when (not= a b)] [a b])))))]
       ;; Exact fixup for outline/seam cells.
       (loop [gy 0]
