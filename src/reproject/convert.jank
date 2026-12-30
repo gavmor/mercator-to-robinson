@@ -194,8 +194,8 @@
                     ;; (or all invalid), leaving the bilinear warp
                     ;; painting across the cut (or missing the tip)
                     ;; with no mixed-validity signal at the nodes.
-                    interior (for [fx [0.125 0.375 0.5 0.625 0.875]
-                                   fy [0.125 0.375 0.5 0.625 0.875]]
+                    interior (for [fx [0.0625 0.1875 0.3125 0.4375 0.5625 0.6875 0.8125 0.9375]
+                                   fy [0.0625 0.1875 0.3125 0.4375 0.5625 0.6875 0.8125 0.9375]]
                                (pixel-uv
                                 ctx
                                 (long (round (* (+ gx fx) step-x)))
@@ -203,7 +203,7 @@
                                              (* (+ gy fy) step-y))))))
                     samples (concat corners interior)
                     n (count (filter identity samples))]
-                (when (or (and (pos? n) (< n 29)) (seam? samples))
+                (when (or (and (pos? n) (< n 68)) (seam? samples))
                   (loop [py (+ y0 (long (floor (* gy step-y))))]
                     (when (< py (min y1 (+ y0 (long (ceil (* (inc gy) step-y))))))
                       (loop [px (long (floor (* gx step-x)))]
