@@ -297,7 +297,7 @@
                (let [phi (/ (* y eckert-c) 4.0)
                      d (+ 1.0 (sqrt (max 0.0
                                          (- 1.0 (pow (/ (* 2.0 phi) pi)
-                                                     2.0))))))]
+                                                     2.0)))))]
                  [(/ (* x eckert-c) (* 2.0 d)) phi]))}
    {:id :natural-earth :name "Natural Earth" :family "Pseudocylindrical"
     :extent [-2.735384723480633 2.735384723480633
@@ -405,7 +405,7 @@
                (let [r (sqrt (+ (* x x) (* y y)))]
                  (when (<= r 2.000000000001)
                    (azimuthal-inverse
-                    x y (* 2.0 (asin (clamp-unit (/ r 2.0)))))))}
+                    x y (* 2.0 (asin (clamp-unit (/ r 2.0))))))))}
    {:id :azimuthal-equidistant :name "Azimuthal Equidistant"
     :family "Azimuthal"
     :extent [(- pi) pi (- pi) pi]
@@ -417,7 +417,7 @@
                    (> c (- pi 1e-9)) nil
                    :else
                    (let [k (/ c (sin c))]
-                     [(* k (cos phi) (sin lam)) (* k (sin phi))])))))
+                     [(* k (cos phi) (sin lam)) (* k (sin phi))]))))
     :inverse (fn [x y]
                (let [r (sqrt (+ (* x x) (* y y)))]
                  (when (<= r (+ pi 1e-12))
@@ -429,7 +429,7 @@
                  (when (> d 0.05)
                    [(/ (* (cos phi) (sin lam)) d) (/ (sin phi) d)])))
     :inverse (fn [x y]
-               [(atan x) (atan (/ y (sqrt (+ 1.0 (* x x)))))]))}])
+               [(atan x) (atan (/ y (sqrt (+ 1.0 (* x x))))])}])
 
 ;; --- Conic (standard parallels 20/60, origin 0) ----------------------
 
