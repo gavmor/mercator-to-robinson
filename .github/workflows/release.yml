@@ -10,9 +10,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    uses: gavmor/cljn-cosmo/.github/workflows/build-app.yml@v0.4.14
+    uses: gavmor/cljn-cosmo/.github/workflows/build-app.yml@v0.4.15
     with:
-      artifact-name: mercator-ape
+      artifact-name: projection-ape
       test-command: |
         "$JANK_BIN" -I "$KIT_DIR/cpp" --module-path src:test:$KIT_DIR/src run-main reproject.core-test
         "$JANK_BIN" -I "$KIT_DIR/cpp" --module-path src:test:$KIT_DIR/src run-main reproject.gui-acceptance-test
@@ -22,35 +22,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: mercator-ape, path: target }
+        with: { name: projection-ape, path: target }
       - name: Install GUI smoke deps
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb libx11-6 libxi6 libxcursor1 libgl1
       - name: Smoke test
         run: |
-          chmod +x target/mercator-to-robinson.com target/mercator-to-robinson-cli.com
-          ./target/mercator-to-robinson-cli.com checks | tee /tmp/c.out
+          chmod +x target/projection-converter.com target/projection-converter-cli.com
+          ./target/projection-converter-cli.com checks | tee /tmp/c.out
           grep -q "checks passed" /tmp/c.out
-          ./target/mercator-to-robinson-cli.com convert resources/mercator-world.png /tmp/robinson.png 80 | tee /tmp/v.out
+          ./target/projection-converter-cli.com list | tee /tmp/l.out
+          grep -q "winkel-tripel" /tmp/l.out
+          ./target/projection-converter-cli.com convert resources/mercator-world.png /tmp/robinson.png mercator robinson 80 | tee /tmp/v.out
           grep -q "2048x1039" /tmp/v.out
+          ./target/projection-converter-cli.com convert resources/mercator-world.png /tmp/mollweide.png mercator mollweide 80 --graticule | grep -q "2048x1024"
           test -s /tmp/robinson.png
-          JANK_GUI_FRAMES=60 timeout 120 xvfb-run -a -s "-screen 0 1280x800x24" ./target/mercator-to-robinson.com | tee /tmp/gui.out
+          JANK_GUI_FRAMES=60 timeout 120 xvfb-run -a -s "-screen 0 1280x800x24" ./target/projection-converter.com | tee /tmp/gui.out
           grep -qE "gui: [0-9]+ frames" /tmp/gui.out
-          head -c 6 target/mercator-to-robinson.com | grep -q MZqFpD
+          head -c 6 target/projection-converter.com | grep -q MZqFpD
   smoke-macos:
     needs: build
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: mercator-ape, path: target }
+        with: { name: projection-ape, path: target }
       - name: macOS smoke
         run: |
-          chmod +x target/mercator-to-robinson.com target/mercator-to-robinson-cli.com
-          sh -c './target/mercator-to-robinson-cli.com checks' | grep -q "checks passed"
-          sh -c './target/mercator-to-robinson-cli.com convert resources/mercator-world.png /tmp/robinson.png 80' | grep -q 2048x1039
-          JANK_GUI_FRAMES=60 perl -e 'alarm 120; exec @ARGV' sh -c ./target/mercator-to-robinson.com | tee /tmp/gui.out
+          chmod +x target/projection-converter.com target/projection-converter-cli.com
+          sh -c './target/projection-converter-cli.com checks' | grep -q "checks passed"
+          sh -c './target/projection-converter-cli.com convert resources/mercator-world.png /tmp/robinson.png mercator robinson 80' | grep -q 2048x1039
+          JANK_GUI_FRAMES=60 perl -e 'alarm 120; exec @ARGV' sh -c ./target/projection-converter.com | tee /tmp/gui.out
           grep -qE "gui: [0-9]+ frames" /tmp/gui.out
   smoke-windows:
     needs: build
@@ -58,7 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: mercator-ape, path: target }
+        with: { name: projection-ape, path: target }
       - name: Mesa llvmpipe
         shell: pwsh
         run: |
@@ -68,12 +71,12 @@ jobs:
       - name: Windows smoke
         shell: pwsh
         run: |
-          $q = & .\target\mercator-to-robinson-cli.com checks
+          $q = & .\target\projection-converter-cli.com checks
           $q
           if (($q -join "`n") -notmatch "checks passed") { throw "checks failed" }
           $env:JANK_GUI_FRAMES = "60"
           $env:GALLIUM_DRIVER = "llvmpipe"
-          $p = Start-Process -FilePath .\target\mercator-to-robinson.com -PassThru -NoNewWindow -RedirectStandardOutput gui.out
+          $p = Start-Process -FilePath .\target\projection-converter.com -PassThru -NoNewWindow -RedirectStandardOutput gui.out
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "timed out" }
           Get-Content gui.out
           if ($p.ExitCode -ne 0) { throw "exit $($p.ExitCode)" }
@@ -85,17 +88,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: mercator-ape, path: target }
+        with: { name: projection-ape, path: target }
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="main-${GITHUB_SHA::7}"
           cd target
-          cp ../resources/mercator-world.png . && sha256sum mercator-to-robinson.com mercator-to-robinson-cli.com mercator-world.png > SHA256SUMS
-          notes="APE binaries from ${GITHUB_SHA} (green main), built by cljn-cosmo kit 0.4.14 from app.edn. Sample map: public domain (NASA Blue Marble via Wikimedia Commons)."
+          cp ../resources/mercator-world.png . && sha256sum projection-converter.com projection-converter-cli.com mercator-world.png > SHA256SUMS
+          notes="APE binaries from ${GITHUB_SHA} (green main), built by cljn-cosmo kit 0.4.15 from app.edn. Sample map: public domain (NASA Blue Marble via Wikimedia Commons)."
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" mercator-to-robinson.com mercator-to-robinson-cli.com mercator-world.png SHA256SUMS --clobber
+            gh release upload "$tag" projection-converter.com projection-converter-cli.com mercator-world.png SHA256SUMS --clobber
           else
-            gh release create "$tag" mercator-to-robinson.com mercator-to-robinson-cli.com mercator-world.png SHA256SUMS --title "$tag" --notes "$notes" --target "$GITHUB_SHA"
+            gh release create "$tag" projection-converter.com projection-converter-cli.com mercator-world.png SHA256SUMS --title "$tag" --notes "$notes" --target "$GITHUB_SHA"
           fi

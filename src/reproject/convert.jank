@@ -1,9 +1,12 @@
 (ns reproject.convert
-  "Inverse-sampling conversion over kit :media/image handles.
-   Row-wise: latitude/X/source-v are per-row; longitude/source-u
-   per pixel. Pixels outside the outline or beyond the source
-   latitude extent stay transparent."
-  (:require [reproject.core :as core])
+  "Inverse-sampling conversion between any two registered
+   projections over kit :media/image handles. Each output pixel
+   inverts the target projection to (lambda, phi), forwards into
+   the source projection, and bilinearly samples the source image
+   (assumed to fill its projection's frame extent exactly).
+   Pixels outside either domain stay transparent. Optional
+   graticule overlay bakes 15-degree lines into the output."
+  (:require [reproject.projections :as proj])
   (:include "image_bridge.hpp")
   (:include "cmath")
   (:refer-global :rename {image.load img-load
@@ -15,42 +18,63 @@
                           image.save_png img-save-png
                           image.release img-release
                           image.last_error img-last-error
-                          std.fabs fabs}))
+                          std.fabs fabs std.floor floor}))
+
+(def ^:private graticule-pixel
+  ;; packed RGBA dark slate, mostly opaque
+  (+ (* 38 16777216) (* 50 65536) (* 64 256) 220))
+
+(defn- near-graticule? [lam phi threshold]
+  (let [step (* 15.0 proj/deg)
+        dlam (fabs (- (/ lam step) (floor (+ (/ lam step) 0.5))))
+        dphi (fabs (- (/ phi step) (floor (+ (/ phi step) 0.5))))]
+    (< (* (min dlam dphi) step) threshold)))
 
 (defn convert!
-  "Source handle -> new Robinson handle at the source width.
-   phi-max-deg is the source map's latitude extent."
-  [src phi-max-deg]
-  (let [w (img-width src)
-        h (core/output-height w)
+  "Source handle -> new handle in target projection.
+   opts: {:phi-max-deg 80 :width src-width :graticule? false}"
+  [src src-proj dst-proj opts]
+  (let [phi-max (get opts :phi-max-deg 80.0)
+        w (get opts :width (img-width src))
+        h (proj/output-height dst-proj phi-max w)
+        [dxmin dxmax dymin dymax] (proj/extent dst-proj phi-max)
+        [sxmin sxmax symin symax] (proj/extent src-proj phi-max)
+        grat? (get opts :graticule? false)
+        threshold (* 1.4 (/ (- dxmax dxmin) w))
         dst (img-create w h)]
     (loop [py 0]
       (when (< py h)
-        (let [v (- 1.0 (/ (* 2.0 (+ py 0.5)) h))
-              [lat-deg x] (core/lat-at-y v)]
-          (when (<= (fabs lat-deg) phi-max-deg)
-            ;; per-row source v; per pixel only lambda/u
-            (let [sv (second (core/source-uv (quot w 2) py w h phi-max-deg))]
-              (loop [px 0]
-                (when (< px w)
-                  (let [u (- (/ (* 2.0 (+ px 0.5)) w) 1.0)
-                        lambda (/ (* core/pi u) x)]
-                    (when (<= (fabs lambda) core/pi)
-                      (img-set-pixel dst px py
-                                     (img-sample src
-                                                 (* 0.5 (+ 1.0 (/ lambda core/pi)))
-                                                 sv))))
-                  (recur (inc px)))))))
+        (let [y (- dymax (* (/ (+ py 0.5) h) (- dymax dymin)))]
+          (loop [px 0]
+            (when (< px w)
+              (let [x (+ dxmin (* (/ (+ px 0.5) w) (- dxmax dxmin)))
+                    ll (proj/inverse dst-proj x y)]
+                (when ll
+                  (let [[lam phi] ll
+                        xy (proj/forward src-proj lam phi)]
+                    (when xy
+                      (let [[sx sy] xy
+                            u (/ (- sx sxmin) (- sxmax sxmin))
+                            v (/ (- symax sy) (- symax symin))]
+                        (when (and (>= u 0.0) (<= u 1.0)
+                                   (>= v 0.0) (<= v 1.0))
+                          (img-set-pixel
+                           dst px py
+                           (if (and grat?
+                                    (near-graticule? lam phi threshold))
+                             graticule-pixel
+                             (img-sample src u v)))))))))
+              (recur (inc px)))))
         (recur (inc py))))
     dst))
 
 (defn convert-file!
   "Load, convert, save. Returns [:ok w h] or [:err msg]."
-  [in-path out-path phi-max-deg]
+  [in-path out-path src-proj dst-proj opts]
   (let [src (img-load in-path)]
     (if (zero? src)
       [:err (img-last-error)]
-      (let [dst (convert! src phi-max-deg)
+      (let [dst (convert! src src-proj dst-proj opts)
             ok (img-save-png dst out-path)
             w (img-width dst) h (img-height dst)]
         (img-release src)

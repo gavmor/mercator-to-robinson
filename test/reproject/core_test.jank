@@ -1,9 +1,10 @@
 (ns reproject.core-test
-  (:require [reproject.core :as core]
+  (:require [reproject.projections :as proj]
             [cli.core :as cli]))
 
 (defn -main [& _]
   (cli/checks)
-  (assert (= [1.0 0.0] (core/xy-at-lat 0.0)))
-  (assert (nil? (core/source-uv 0 0 2048 1039 80.0)))
+  (assert (= 23 (count proj/registry)))
+  (assert (= "Robinson" (:name (proj/by-id :robinson))))
+  (assert (nil? (proj/inverse (proj/by-id :orthographic) 0.9 0.9)))
   (println "core-test passed"))

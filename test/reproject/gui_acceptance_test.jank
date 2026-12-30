@@ -1,6 +1,7 @@
 (ns reproject.gui-acceptance-test
-  "GUI acceptance (kit.test-driver, null backend): load bundled
-   sample, convert, save, asserting status labels each step."
+  "GUI acceptance (kit.test-driver, null backend): sample auto-loads
+   with gallery thumbnails, gallery click converts to Mollweide,
+   graticule toggle reconverts, save writes PNG."
   (:include "cstdlib")
   (:require [clojure.string :as str]
             [kit.test-driver :as td]))
@@ -33,22 +34,26 @@
   (println "  ok click:" label))
 
 (defn -main [& _args]
-  (let [bin (or (getenv-str "MERCATOR_BIN")
-                "./target/mercator-to-robinson.com")]
+  (let [bin (or (getenv-str "PROJECTION_BIN")
+                "./target/projection-converter.com")]
     (println "GUI acceptance against" bin)
     (check! (td/connect-process! {:binary bin :backend :null})
             "connect-process!")
     (try
       (check! (td/step! 3) "settle")
-      (assert-label! "Load sample map")
-      (click! "Load sample map")
-      (assert-label! "Loaded /zip/mercator-world.png (2048x1588)")
-      (assert-label! "Mercator preview")
-      (click! "Convert to Robinson")
-      (assert-label! "Converted to Robinson (2048x1039)")
-      (assert-label! "Robinson preview")
+      (assert-label! "Map Projection Converter")
+      (assert-label! "Before: Mercator")
+      (assert-label! "After: Robinson")
+      (assert-label! "Converted Mercator -> Robinson (2048x1039)")
+      (assert-label! "Projection gallery")
+      (assert-label! "Mollweide thumbnail")
+      (click! "Mollweide")
+      (assert-label! "After: Mollweide")
+      (assert-label! "Converted Mercator -> Mollweide (2048x1024)")
+      (click! "Graticule overlay")
+      (assert-label! "Converted Mercator -> Mollweide")
       (click! "Save PNG")
       (assert-label! "Saved robinson-world.png")
-      (println "GUI acceptance: load/convert/save PASS")
+      (println "GUI acceptance: gallery/convert/graticule/save PASS")
       (finally
         (td/disconnect-process!)))))

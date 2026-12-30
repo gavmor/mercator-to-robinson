@@ -1,38 +1,97 @@
 (ns cli.core
-  "mercator-to-robinson CLI: convert <in> <out.png> [lat-extent-deg],
-   checks."
-  (:require [reproject.core :as core]
+  "projection-converter CLI:
+     list
+     convert <in> <out.png> [source-id] [target-id] [lat-extent-deg]
+             [--graticule]
+     checks
+   Defaults: mercator -> robinson, extent 80."
+  (:require [reproject.projections :as proj]
             [reproject.convert :as convert])
   (:include "cstdlib")
   (:refer-global :rename {std.stod stod std.fabs fabs}))
 
 (defn- near? [a b eps] (< (fabs (- a b)) eps))
 
+;; Forward values at lon 30, lat 20 from PROJ (pyproj, unit sphere;
+;; Winkel Tripel lat_1 = acos(2/pi)), captured at authoring time.
+(def ^:private reference-30-20
+  {:mercator [0.5235987756 0.3563785047]
+   :equirectangular [0.5235987756 0.3490658504]
+   :robinson [0.4364683475 0.3353704000]
+   :mollweide [0.4536293118 0.3846869207]
+   :eckert-iv [0.4314344071 0.4082790636]
+   :winkel-tripel [0.4176497735 0.3510083081]
+   :natural-earth [0.4473701819 0.3522038864]
+   :equal-earth [0.4380513278 0.4008252176]
+   :hammer [0.4980523937 0.3501988162]
+   :aitoff [0.5019662136 0.3529507658]
+   :sinusoidal [0.4920219057 0.3490658504]
+   :gall-peters [0.3702402448 0.4836895253]
+   :kavrayskiy-vii [0.4449733957 0.3490658504]
+   :orthographic [0.4698463104 0.3420201433]
+   :stereographic [0.5180801753 0.3771315256]
+   :lambert-azimuthal [0.4933741571 0.3591470151]
+   :azimuthal-equidistant [0.5013694946 0.3649671448]
+   :lambert-conformal-conic [0.4823796701 0.4611051033]
+   :albers [0.4838605029 0.4063088559]
+   :miller [0.5235987756 0.3536931643]
+   :eckert-iii [0.4366388495 0.2947778729]
+   :gnomonic [0.5773502692 0.4202766255]
+   :equidistant-conic [0.4831525446 0.4294602124]})
+
 (defn checks []
-  (let [results
-        [(near? (second (core/xy-at-lat 45.0)) 0.5571 1e-9)
-         (near? (first (core/lat-at-y 0.5571)) 45.0 1e-6)
-         (= 1039 (core/output-height 2048))
-         ;; centre pixel samples source centre
-         (let [[u v] (core/source-uv 1024 519 2048 1039 80.0)]
-           (and (near? u 0.5 0.01) (near? v 0.5 0.01)))
-         ;; corner is outside the Robinson outline
-         (nil? (core/source-uv 0 0 2048 1039 80.0))
-         ;; pole row beyond +-80 source extent
-         (nil? (core/source-uv 1024 0 2048 1039 80.0))]]
-    (if (every? identity results)
-      (println "checks passed:" (count results))
-      (do (println "checks FAILED:" (pr-str results))
+  (let [lam (* 30.0 proj/deg) phi (* 20.0 proj/deg)
+        results
+        (mapv (fn [p]
+                (let [[x y] (proj/forward p lam phi)
+                      [rx ry] (get reference-30-20 (:id p))
+                      [lam2 phi2] (proj/inverse p x y)]
+                  (and (near? x rx 1e-6) (near? y ry 1e-6)
+                       (near? lam2 lam 1e-7) (near? phi2 phi 1e-7))))
+              proj/registry)
+        extra [(= 23 (count proj/registry))
+               ;; Robinson frame height at sample width (legacy)
+               (= 1039 (proj/output-height (proj/by-id :robinson)
+                                           80.0 2048))
+               ;; outside-outline inverse is nil
+               (nil? (proj/inverse (proj/by-id :orthographic) 0.9 0.9))
+               (nil? (proj/inverse (proj/by-id :hammer) 2.8 1.4))]]
+    (if (every? identity (concat results extra))
+      (println "checks passed:" (+ (count results) (count extra))
+               "projections:" (count proj/registry))
+      (do (println "checks FAILED:"
+                   (pr-str (mapv (fn [p r] [(:id p) r])
+                                 proj/registry results))
+                   (pr-str extra))
           (throw (ex-info "checks failed" {}))))))
 
+(defn- find-proj [id-str fallback]
+  (if id-str
+    (or (proj/by-id (keyword id-str))
+        (throw (ex-info (str "unknown projection: " id-str
+                             " (try: list)") {})))
+    fallback))
+
 (defn -main [& args]
-  (let [[cmd a b c] args]
+  (let [[cmd a b c d e f] args]
     (case cmd
+      "list"
+      (doseq [p proj/registry]
+        (println (name (:id p)) "-" (:name p)
+                 (str "(" (:family p) ")")))
       "convert"
-      (let [[tag w h] (convert/convert-file! a b (if c (stod c) 80.0))]
+      (let [src (find-proj c (proj/by-id :mercator))
+            dst (find-proj d (proj/by-id :robinson))
+            phi-max (if (and e (not= e "--graticule")) (stod e) 80.0)
+            grat? (boolean (some #(= "--graticule" %) args))
+            [tag w h] (convert/convert-file!
+                       a b src dst {:phi-max-deg phi-max
+                                    :graticule? grat?})]
         (if (= tag :ok)
-          (println "wrote" b (str w "x" h))
+          (println "wrote" b (str w "x" h)
+                   (str "(" (:name src) " -> " (:name dst) ")"))
           (do (println "error:" w)
               (throw (ex-info "convert failed" {})))))
       "checks" (checks)
-      (println "usage: convert <in> <out.png> [lat-extent-deg] | checks"))))
+      (println "usage: list | convert <in> <out.png> [source-id]"
+               "[target-id] [lat-extent-deg] [--graticule] | checks"))))

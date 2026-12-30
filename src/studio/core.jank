@@ -1,10 +1,12 @@
 (ns studio.core
-  "Mercator -> Robinson converter GUI. Load a full-bleed Mercator
-   world map (longitude -180..180, equator centred), state its
-   latitude extent, convert by inverse sampling, preview, save PNG.
-   A public-domain sample (NASA Blue Marble via Wikimedia, +-80 deg)
-   is bundled in the APE resources."
-  (:require [reproject.core :as core]
+  "Map Projection Converter GUI: load a full-bleed world map in any
+   registered projection (path, bundled sample, or drag-and-drop),
+   pick source/target from combos or the thumbnail gallery
+   (generated live from the loaded map), convert by inverse
+   sampling, compare before/after, save PNG. Optional 15-degree
+   graticule overlay baked into the output."
+  (:require [clojure.string :as str]
+            [reproject.projections :as proj]
             [reproject.convert :as convert]
             [kit.diag :as diag])
   (:include "plot_bridge.hpp")
@@ -14,17 +16,27 @@
                           ui.viewport_height viewport-h
                           ui.begin_root begin-root
                           ui.end_root end-root
+                          ui.begin_child begin-child
+                          ui.end_child end-child
+                          ui.begin_table_plain begin-table
+                          ui.table_next_row table-next-row
+                          ui.table_next_column table-next-column
+                          ui.end_table end-table
                           ui.text text
                           ui.text_wrapped text-wrapped
                           ui.button button
+                          ui.button_width button-width
                           ui.same_line same-line
                           ui.dummy dummy
                           ui.separator separator
                           ui.input_text input-text
                           ui.slider_double slider
+                          ui.checkbox checkbox
+                          ui.combo_search combo
                           ui.set_next_item_width set-item-width
                           ui.content_avail_x avail-x
                           ui.image draw-image
+                          ui.dropped_file dropped-file
                           image.load img-load
                           image.width img-width
                           image.height img-height
@@ -36,9 +48,44 @@
   (atom {:frames 0
          :src-path "mercator-world.png"
          :out-path "robinson-world.png"
+         :src-id :mercator
+         :dst-id :robinson
          :phi-max 80.0
+         :out-width 2048.0
+         :graticule? false
          :src 0 :dst 0
-         :status "Load a Mercator map, or start with the bundled sample."}))
+         :thumbs {}
+         :status "Loading bundled sample..."}))
+
+(defn- src-proj [] (proj/by-id (:src-id @state)))
+(defn- dst-proj [] (proj/by-id (:dst-id @state)))
+
+(defn- convert! []
+  (let [{:keys [src phi-max out-width graticule?]} @state]
+    (when (pos? src)
+      (when (pos? (:dst @state)) (img-release (:dst @state)))
+      (let [dst (convert/convert! src (src-proj) (dst-proj)
+                                  {:phi-max-deg phi-max
+                                   :width (long out-width)
+                                   :graticule? graticule?})]
+        (swap! state assoc :dst dst
+               :status (str "Converted " (:name (src-proj)) " -> "
+                            (:name (dst-proj)) " (" (img-width dst)
+                            "x" (img-height dst)
+                            "). Save PNG to write it."))))))
+
+(defn- regenerate-thumbs! []
+  (let [{:keys [src phi-max thumbs]} @state]
+    (when (pos? src)
+      (doseq [[_ h] thumbs] (img-release h))
+      (swap! state assoc :thumbs
+             (into {}
+                   (map (fn [p]
+                          [(:id p)
+                           (convert/convert! src (src-proj) p
+                                             {:phi-max-deg phi-max
+                                              :width 256})])
+                        proj/registry))))))
 
 (defn- load! [path]
   (let [h (img-load path)]
@@ -46,18 +93,11 @@
       (swap! state assoc :status (str "Load failed: " (img-last-error)))
       (do (when (pos? (:src @state)) (img-release (:src @state)))
           (when (pos? (:dst @state)) (img-release (:dst @state)))
-          (swap! state assoc :src h :dst 0
+          (swap! state assoc :src h :dst 0 :src-path path
                  :status (str "Loaded " path " (" (img-width h) "x"
-                              (img-height h) "). Convert when ready."))))))
-
-(defn- convert! []
-  (let [{:keys [src phi-max]} @state]
-    (when (pos? src)
-      (when (pos? (:dst @state)) (img-release (:dst @state)))
-      (let [dst (convert/convert! src phi-max)]
-        (swap! state assoc :dst dst
-               :status (str "Converted to Robinson (" (img-width dst) "x"
-                            (img-height dst) "). Save PNG to write it."))))))
+                              (img-height h) ")."))
+          (regenerate-thumbs!)
+          (convert!)))))
 
 (defn- save! []
   (let [{:keys [dst out-path]} @state]
@@ -67,46 +107,110 @@
                (str "Saved " out-path)
                (str "Save failed: " (img-last-error)))))))
 
+(defn- pick! [which name]
+  (let [p (proj/by-name name)
+        k (if (= which :src) :src-id :dst-id)]
+    (when (and p (not= (:id p) (get @state k)))
+      (swap! state assoc k (:id p))
+      (when (= which :src) (regenerate-thumbs!))
+      (convert!))))
+
+(defn- preview! [label handle max-w max-h]
+  (text label)
+  (when (pos? handle)
+    (let [iw (img-width handle) ih (img-height handle)
+          scale (min (/ max-w iw) (/ max-h ih))]
+      (draw-image handle (* iw scale) (* ih scale) label))))
+
 (defn draw-frame! []
-  (diag/ensure-init! "MERCATOR_DEBUG" state
+  (diag/ensure-init! "PROJECTION_DEBUG" state
                      (fn [s] {:src (:src s) :dst (:dst s)
+                              :src-id (:src-id s) :dst-id (:dst-id s)
                               :status (:status s)}))
-  (when (= 0 (:frames @state)) (set-light-style!))
+  (when (= 0 (:frames @state))
+    (set-light-style!)
+    (load! "/zip/mercator-world.png"))
   (swap! state update :frames inc)
-  (begin-root "Mercator to Robinson")
+  (let [dropped (dropped-file)]
+    (when (and dropped (not= "" dropped))
+      (load! dropped)))
+  (begin-root "Map Projection Converter")
   (let [s @state
-        w (avail-x)]
-    (text "Mercator -> Robinson")
+        w (avail-x)
+        names-csv (str/join "," (proj/names))]
+    (text "Map Projection Converter")
     (text-wrapped 0.35 0.35 0.35
-                  "Source must be a full-bleed Mercator world map: longitude -180 to 180, equator centred. Set its latitude extent, convert, save.")
-    (dummy 0 6)
-    (set-item-width (* w 0.62))
-    (let [p (input-text "Mercator image path" (:src-path s))]
+                  "Source must fill its projection frame edge to edge (longitude -180 to 180). Drag and drop an image anywhere, load a path, or use the bundled sample. Click a gallery thumbnail to convert into that projection.")
+    (dummy 0 4)
+    (set-item-width (* w 0.5))
+    (let [p (input-text "Source image path" (:src-path s))]
       (when (not= p (:src-path s)) (swap! state assoc :src-path p)))
     (same-line)
     (when (button "Load") (load! (:src-path @state)))
     (same-line)
-    (when (button "Load sample map")
-      (load! "/zip/mercator-world.png"))
-    (set-item-width (* w 0.62))
-    (let [v (slider "Source latitude extent (deg)" (:phi-max s) 40.0 85.0)]
+    (when (button "Load sample map") (load! "/zip/mercator-world.png"))
+    (set-item-width (* w 0.30))
+    (pick! :src (combo "Source projection" (:name (src-proj)) names-csv))
+    (same-line)
+    (when (button "Swap")
+      (swap! state assoc :src-id (:dst-id @state)
+             :dst-id (:src-id @state))
+      (regenerate-thumbs!)
+      (convert!))
+    (same-line)
+    (set-item-width (* w 0.30))
+    (pick! :dst (combo "Target projection" (:name (dst-proj)) names-csv))
+    (set-item-width (* w 0.30))
+    (let [v (slider "Mercator latitude extent (deg)" (:phi-max s)
+                    40.0 85.0)]
       (when (not= v (:phi-max s)) (swap! state assoc :phi-max v)))
-    (set-item-width (* w 0.62))
+    (same-line)
+    (set-item-width (* w 0.30))
+    (let [v (slider "Output width (px)" (:out-width s) 512.0 4096.0)]
+      (when (not= v (:out-width s)) (swap! state assoc :out-width v)))
+    (same-line)
+    (let [g (checkbox "Graticule overlay" (:graticule? s))]
+      (when (not= g (:graticule? s))
+        (swap! state assoc :graticule? g)
+        (convert!)))
+    (set-item-width (* w 0.5))
     (let [p (input-text "Output PNG path" (:out-path s))]
       (when (not= p (:out-path s)) (swap! state assoc :out-path p)))
-    (dummy 0 6)
-    (when (button "Convert to Robinson") (convert!))
+    (dummy 0 4)
+    (when (button (str "Convert to " (:name (dst-proj)))) (convert!))
     (same-line)
     (when (button "Save PNG") (save!))
-    (dummy 0 6)
+    (same-line)
     (text (:status s))
     (separator)
-    (let [handle (if (pos? (:dst s)) (:dst s) (:src s))]
-      (when (pos? handle)
-        (let [iw (img-width handle) ih (img-height handle)
-              scale (min (/ w iw) (/ (- (viewport-h) 330.0) ih))
-              dw (* iw scale) dh (* ih scale)]
-          (draw-image handle dw dh
-                      (if (pos? (:dst s)) "Robinson preview"
-                          "Mercator preview"))))))
+    ;; Before / after, large.
+    (when (begin-table "before-after" 2)
+      (table-next-row)
+      (table-next-column)
+      (preview! (str "Before: " (:name (src-proj))) (:src s)
+                (* w 0.48) 300.0)
+      (table-next-column)
+      (preview! (str "After: " (:name (dst-proj))) (:dst s)
+                (* w 0.48) 300.0)
+      (end-table))
+    (separator)
+    (text "Projection gallery (click to convert)")
+    (let [gallery-h (max 170.0 (- (viewport-h) 720.0))]
+      (when (begin-child "gallery" 0.0 gallery-h)
+        (when (begin-table "gallery-grid" 5)
+          (doseq [[i p] (map-indexed vector proj/registry)]
+            (when (zero? (mod i 5)) (table-next-row))
+            (table-next-column)
+            (let [selected? (= (:id p) (:dst-id @state))
+                  label (str (if selected? "* " "") (:name p))]
+              (when (button-width label 168.0)
+                (pick! :dst (:name p)))
+              (let [thumb (get (:thumbs @state) (:id p) 0)]
+                (when (pos? thumb)
+                  (let [iw (img-width thumb) ih (img-height thumb)
+                        scale (min (/ 168.0 iw) (/ 92.0 ih))]
+                    (draw-image thumb (* iw scale) (* ih scale)
+                                (str (:name p) " thumbnail")))))))
+          (end-table))
+        (end-child))))
   (end-root))

@@ -1,0 +1,442 @@
+(ns reproject.projections
+  "Standard map projections on the unit sphere: forward [lambda phi]
+   -> [x y] and inverse [x y] -> [lambda phi], radians throughout,
+   nil outside the projection's domain. Formulas are the standard
+   spherical forms (Snyder / PROJ); verified against PROJ via
+   pyproj at authoring time (forward error < 1e-6 except Robinson's
+   coefficient table, round-trip < 1e-9 deg). Winkel Tripel, Natural
+   Earth, and Equal Earth invert by Newton iteration on the forward
+   function. Azimuthal projections are centred on (0, 0); conics use
+   standard parallels 20/60, latitude of origin 0. Each projection
+   declares its frame extent [xmin xmax ymin ymax]: a source image
+   is assumed to fill exactly that rectangle, and a target image is
+   rendered into it. Mercator's extent depends on the source/target
+   latitude extent parameter; stereographic and gnomonic frames clip
+   at +/-2 (about a hemisphere); Lambert conformal conic clips at
+   latitude -60 (the south pole is at infinity)."
+  (:include "cmath")
+  (:refer-global :rename {std.sin sin std.cos cos std.tan tan
+                          std.asin asin std.acos acos std.atan atan
+                          std.atan2 atan2 std.sinh sinh std.log log
+                          std.sqrt sqrt std.pow pow std.fabs fabs
+                          std.floor floor std.round round}))
+
+(def pi 3.141592653589793)
+(def half-pi (/ pi 2.0))
+(def deg (/ pi 180.0))
+(def sqrt2 (sqrt 2.0))
+
+(defn- clamp [v lo hi] (min hi (max lo v)))
+(defn- clamp-unit [v] (clamp v -1.0 1.0))
+(defn- sinc [a] (if (< (fabs a) 1e-12) 1.0 (/ (sin a) a)))
+
+(defn- newton-inverse
+  "Invert a forward fn numerically (2D Newton, numeric Jacobian)."
+  [fwd x y]
+  (loop [lam (clamp x (- pi) pi) phi (clamp y (- half-pi) half-pi) i 0]
+    (let [f (fwd lam phi)]
+      (if (nil? f)
+        nil
+        (let [[fx fy] f
+              rx (- fx x) ry (- fy y)]
+          (cond
+            (< (+ (fabs rx) (fabs ry)) 1e-12) [lam phi]
+            (>= i 30) (when (< (+ (fabs rx) (fabs ry)) 1e-7) [lam phi])
+            :else
+            (let [h 1e-6
+                  [ax ay] (fwd (+ lam h) phi)
+                  [bx by] (fwd lam (+ phi h))
+                  j00 (/ (- ax fx) h) j10 (/ (- ay fy) h)
+                  j01 (/ (- bx fx) h) j11 (/ (- by fy) h)
+                  det (- (* j00 j11) (* j01 j10))]
+              (if (< (fabs det) 1e-14)
+                nil
+                (recur (- lam (/ (- (* rx j11) (* ry j01)) det))
+                       (clamp (- phi (/ (- (* j00 ry) (* j10 rx)) det))
+                              (- half-pi) half-pi)
+                       (inc i))))))))))
+
+;; --- Cylindrical ---------------------------------------------------
+
+(defn- mercator-y [phi] (log (+ (tan phi) (/ 1.0 (cos phi)))))
+
+(def ^:private cylindrical
+  [{:id :mercator :name "Mercator" :family "Cylindrical"
+    :forward (fn [lam phi]
+               (when (< (fabs phi) (- half-pi 1e-9))
+                 [lam (mercator-y phi)]))
+    :inverse (fn [x y] [x (atan (sinh y))])}
+   {:id :equirectangular :name "Equirectangular" :family "Cylindrical"
+    :extent [(- pi) pi (- half-pi) half-pi]
+    :forward (fn [lam phi] [lam phi])
+    :inverse (fn [x y] [x y])}
+   {:id :miller :name "Miller" :family "Cylindrical"
+    :extent [(- pi) pi -2.3034125433763915 2.3034125433763915]
+    :forward (fn [lam phi]
+               [lam (* 1.25 (log (+ (tan (* 0.8 phi))
+                                    (/ 1.0 (cos (* 0.8 phi))))))])
+    :inverse (fn [x y] [x (* 1.25 (atan (sinh (* 0.8 y))))])}
+   {:id :gall-peters :name "Gall-Peters" :family "Cylindrical"
+    :extent [(- (/ pi sqrt2)) (/ pi sqrt2) (- sqrt2) sqrt2]
+    :forward (fn [lam phi] [(/ lam sqrt2) (* sqrt2 (sin phi))])
+    :inverse (fn [x y]
+               [(* x sqrt2) (asin (clamp-unit (/ y sqrt2)))])}
+   {:id :sinusoidal :name "Sinusoidal" :family "Pseudocylindrical"
+    :extent [(- pi) pi (- half-pi) half-pi]
+    :forward (fn [lam phi] [(* lam (cos phi)) phi])
+    :inverse (fn [x y]
+               [(if (> (fabs (cos y)) 1e-12) (/ x (cos y)) 0.0) y])}])
+
+;; --- Pseudocylindrical ---------------------------------------------
+
+(def ^:private robinson-table
+  [[1.0000 0.0000] [0.9986 0.0620] [0.9954 0.1240] [0.9900 0.1860]
+   [0.9822 0.2480] [0.9730 0.3100] [0.9600 0.3720] [0.9427 0.4340]
+   [0.9216 0.4958] [0.8962 0.5571] [0.8679 0.6176] [0.8350 0.6769]
+   [0.7986 0.7346] [0.7597 0.7903] [0.7186 0.8435] [0.6732 0.8936]
+   [0.6213 0.9394] [0.5722 0.9761] [0.5322 1.0000]])
+
+(defn- robinson-xy [lat-deg]
+  (let [a (min 90.0 (fabs lat-deg))
+        pos (/ a 5.0)
+        idx (min 17 (long (floor pos)))
+        frac (- pos idx)
+        [x0 y0] (nth robinson-table idx)
+        [x1 y1] (nth robinson-table (inc idx))]
+    [(+ x0 (* frac (- x1 x0)))
+     (* (if (neg? lat-deg) -1.0 1.0) (+ y0 (* frac (- y1 y0))))]))
+
+(defn- robinson-lat-at-y [y]
+  (let [ay (min 1.0 (fabs y))]
+    (loop [i 0]
+      (let [[_ y0] (nth robinson-table i)
+            [_ y1] (nth robinson-table (inc i))]
+        (if (or (>= i 17) (<= ay y1))
+          (let [frac (if (= y1 y0) 0.0 (/ (- ay y0) (- y1 y0)))
+                [x _] (robinson-xy (* 5.0 (+ i frac)))]
+            [(* (if (neg? y) -1.0 1.0) (* 5.0 (+ i frac)) deg) x])
+          (recur (inc i)))))))
+
+(defn- mollweide-forward [lam phi]
+  (if (< (- half-pi (fabs phi)) 1e-12)
+    [0.0 (* (if (neg? phi) -1.0 1.0) sqrt2)]
+    (let [s (* pi (sin phi))
+          theta (loop [th phi i 0]
+                  (let [d (/ (- (+ (* 2.0 th) (sin (* 2.0 th))) s)
+                             (+ 2.0 (* 2.0 (cos (* 2.0 th)))))]
+                    (if (or (< (fabs d) 1e-13) (>= i 20))
+                      (- th d)
+                      (recur (- th d) (inc i)))))]
+      [(* (/ (* 2.0 sqrt2) pi) lam (cos theta))
+       (* sqrt2 (sin theta))])))
+
+(def ^:private eckert-c (sqrt (+ (* 4.0 pi) (* pi pi))))
+
+(defn- eckert4-forward [lam phi]
+  (let [rhs (* (+ 2.0 (/ pi 2.0)) (sin phi))
+        theta (loop [th phi i 0]
+                (let [f (- (+ th (* (sin th) (cos th)) (* 2.0 (sin th)))
+                           rhs)
+                      d (+ 1.0 (cos (* 2.0 th)) (* 2.0 (cos th)))]
+                  (if (or (< (fabs f) 1e-13) (>= i 30))
+                    th
+                    (recur (- th (/ f d)) (inc i)))))]
+    [(* (/ 2.0 eckert-c) lam (+ 1.0 (cos theta)))
+     (* (/ (* 2.0 pi) eckert-c) (sin theta))]))
+
+(defn- natural-earth-forward [lam phi]
+  (let [p2 (* phi phi) p4 (* p2 p2) p6 (* p4 p2) p8 (* p4 p4)
+        p10 (* p8 p2) p12 (* p6 p6)]
+    [(* lam (+ 0.870700 (* -0.131979 p2) (* -0.013791 p4)
+               (* 0.003971 p10) (* -0.001529 p12)))
+     (* phi (+ 1.007226 (* 0.015085 p2) (* -0.044475 p6)
+               (* 0.028874 p8) (* -0.005916 p10)))]))
+
+(defn- equal-earth-forward [lam phi]
+  (let [theta (asin (* (/ (sqrt 3.0) 2.0) (sin phi)))
+        t2 (* theta theta) t6 (* t2 t2 t2) t8 (* t6 t2)]
+    [(/ (* 2.0 (sqrt 3.0) lam (cos theta))
+        (* 3.0 (+ (* 9.0 0.003796 t8) (* 7.0 0.000893 t6)
+                  (* 3.0 -0.081106 t2) 1.340264)))
+     (+ (* 0.003796 theta t8) (* 0.000893 theta t6)
+        (* -0.081106 theta t2) (* 1.340264 theta))]))
+
+(def ^:private pseudocylindrical
+  [{:id :robinson :name "Robinson" :family "Pseudocylindrical"
+    :extent [(- (* 0.8487 pi)) (* 0.8487 pi) -1.3523 1.3523]
+    :forward (fn [lam phi]
+               (let [[x y] (robinson-xy (/ phi deg))]
+                 [(* 0.8487 x lam) (* 1.3523 y)]))
+    :inverse (fn [x y]
+               (let [[phi rx] (robinson-lat-at-y (/ y 1.3523))]
+                 [(/ x (* 0.8487 rx)) phi]))}
+   {:id :mollweide :name "Mollweide" :family "Pseudocylindrical"
+    :extent [(- (* 2.0 sqrt2)) (* 2.0 sqrt2) (- sqrt2) sqrt2]
+    :forward mollweide-forward
+    :inverse (fn [x y]
+               (when (<= (fabs y) sqrt2)
+                 (let [theta (asin (clamp-unit (/ y sqrt2)))
+                       s (/ (+ (* 2.0 theta) (sin (* 2.0 theta))) pi)]
+                   (when (<= (fabs s) 1.0)
+                     [(if (> (fabs (cos theta)) 1e-12)
+                        (/ (* pi x) (* 2.0 sqrt2 (cos theta)))
+                        0.0)
+                      (asin s)]))))}
+   {:id :eckert-iv :name "Eckert IV" :family "Pseudocylindrical"
+    :extent [(- (/ (* 4.0 pi) eckert-c)) (/ (* 4.0 pi) eckert-c)
+             (- (/ (* 2.0 pi) eckert-c)) (/ (* 2.0 pi) eckert-c)]
+    :forward eckert4-forward
+    :inverse (fn [x y]
+               (let [st (/ (* y eckert-c) (* 2.0 pi))]
+                 (when (<= (fabs st) 1.0)
+                   (let [theta (asin st)
+                         s (/ (+ theta (* (sin theta) (cos theta))
+                                 (* 2.0 (sin theta)))
+                              (+ 2.0 (/ pi 2.0)))]
+                     (when (<= (fabs s) 1.0)
+                       [(/ (* x eckert-c) (* 2.0 (+ 1.0 (cos theta))))
+                        (asin s)])))))}
+   {:id :eckert-iii :name "Eckert III" :family "Pseudocylindrical"
+    :extent [(- (/ (* 4.0 pi) eckert-c)) (/ (* 4.0 pi) eckert-c)
+             (- (/ (* 2.0 pi) eckert-c)) (/ (* 2.0 pi) eckert-c)]
+    :forward (fn [lam phi]
+               [(* (/ 2.0 eckert-c) lam
+                   (+ 1.0 (sqrt (max 0.0
+                                     (- 1.0 (pow (/ (* 2.0 phi) pi) 2.0))))))
+                (/ (* 4.0 phi) eckert-c)])
+    :inverse (fn [x y]
+               (let [phi (/ (* y eckert-c) 4.0)
+                     d (+ 1.0 (sqrt (max 0.0
+                                         (- 1.0 (pow (/ (* 2.0 phi) pi)
+                                                     2.0))))))]
+                 [(/ (* x eckert-c) (* 2.0 d)) phi]))}
+   {:id :natural-earth :name "Natural Earth" :family "Pseudocylindrical"
+    :extent [-2.735384723480633 2.735384723480633
+             -1.4223905067305962 1.4223905067305962]
+    :forward natural-earth-forward
+    :inverse (fn [x y] (newton-inverse natural-earth-forward x y))}
+   {:id :equal-earth :name "Equal Earth" :family "Pseudocylindrical"
+    :extent [-2.706629983697809 2.706629983697809
+             -1.3173627591570165 1.3173627591570165]
+    :forward equal-earth-forward
+    :inverse (fn [x y] (newton-inverse equal-earth-forward x y))}
+   {:id :kavrayskiy-vii :name "Kavrayskiy VII" :family "Pseudocylindrical"
+    :extent [-2.7206990463513267 2.7206990463513267
+             (- half-pi) half-pi]
+    :forward (fn [lam phi]
+               [(* (/ (* 3.0 lam) (* 2.0 pi))
+                   (sqrt (max 0.0 (- (/ (* pi pi) 3.0) (* phi phi)))))
+                phi])
+    :inverse (fn [x y]
+               (let [d (sqrt (max 0.0 (- (/ (* pi pi) 3.0) (* y y))))]
+                 [(if (> d 0.0) (/ (* x 2.0 pi) (* 3.0 d)) 0.0) y]))}])
+
+;; --- Pseudoazimuthal ------------------------------------------------
+
+(defn- aitoff-forward [lam phi]
+  (let [alpha (acos (clamp-unit (* (cos phi) (cos (/ lam 2.0)))))]
+    [(/ (* 2.0 (cos phi) (sin (/ lam 2.0))) (sinc alpha))
+     (/ (sin phi) (sinc alpha))]))
+
+(defn- winkel-forward [lam phi]
+  (let [[ax ay] (aitoff-forward lam phi)]
+    [(* 0.5 (+ ax (* lam (/ 2.0 pi))))
+     (* 0.5 (+ ay phi))]))
+
+(def ^:private pseudoazimuthal
+  [{:id :winkel-tripel :name "Winkel Tripel" :family "Pseudoazimuthal"
+    :extent [-2.5707963267948966 2.5707963267948966
+             (- half-pi) half-pi]
+    :forward winkel-forward
+    :inverse (fn [x y] (newton-inverse winkel-forward x y))}
+   {:id :aitoff :name "Aitoff" :family "Pseudoazimuthal"
+    :extent [(- pi) pi (- half-pi) half-pi]
+    :forward aitoff-forward
+    :inverse (fn [x y]
+               (let [a (sqrt (+ (* (/ x 2.0) (/ x 2.0)) (* y y)))]
+                 (when (<= a (+ half-pi 1e-9))
+                   (if (< a 1e-12)
+                     [0.0 0.0]
+                     [(* 2.0 (atan2 (* (/ x 2.0) (sin a))
+                                    (* a (cos a))))
+                      (asin (clamp-unit (* y (/ (sin a) a))))]))))}
+   {:id :hammer :name "Hammer" :family "Pseudoazimuthal"
+    :extent [(- (* 2.0 sqrt2)) (* 2.0 sqrt2) (- sqrt2) sqrt2]
+    :forward (fn [lam phi]
+               (let [d (sqrt (+ 1.0 (* (cos phi) (cos (/ lam 2.0)))))]
+                 [(/ (* 2.0 sqrt2 (cos phi) (sin (/ lam 2.0))) d)
+                  (/ (* sqrt2 (sin phi)) d)]))
+    :inverse (fn [x y]
+               (let [q (- 1.0 (pow (/ x 4.0) 2.0) (pow (/ y 2.0) 2.0))]
+                 (when (>= q 0.0)
+                   (let [z (sqrt q)]
+                     [(* 2.0 (atan2 (* z x) (* 2.0 (- (* 2.0 z z) 1.0))))
+                      (asin (clamp-unit (* z y)))]))))}])
+
+;; --- Azimuthal (centred 0,0) ----------------------------------------
+
+(defn- azimuthal-inverse [x y c]
+  (let [r (sqrt (+ (* x x) (* y y)))]
+    (if (< r 1e-12)
+      [0.0 0.0]
+      [(atan2 (* x (sin c)) (* r (cos c)))
+       (asin (clamp-unit (/ (* y (sin c)) r)))])))
+
+(def ^:private azimuthal
+  [{:id :orthographic :name "Orthographic" :family "Azimuthal"
+    :extent [-1.0 1.0 -1.0 1.0]
+    :forward (fn [lam phi]
+               (when (>= (* (cos phi) (cos lam)) 0.0)
+                 [(* (cos phi) (sin lam)) (sin phi)]))
+    :inverse (fn [x y]
+               (when (<= (+ (* x x) (* y y)) 1.0)
+                 [(atan2 x (sqrt (max 0.0 (- 1.0 (* x x) (* y y)))))
+                  (asin (clamp-unit y))]))}
+   {:id :stereographic :name "Stereographic" :family "Azimuthal"
+    :extent [-2.0 2.0 -2.0 2.0]
+    :forward (fn [lam phi]
+               (let [d (+ 1.0 (* (cos phi) (cos lam)))]
+                 (when (> d 0.05)
+                   (let [k (/ 2.0 d)]
+                     [(* k (cos phi) (sin lam)) (* k (sin phi))]))))
+    :inverse (fn [x y]
+               (azimuthal-inverse x y
+                                  (* 2.0 (atan (/ (sqrt (+ (* x x)
+                                                           (* y y)))
+                                                  2.0)))))}
+   {:id :lambert-azimuthal :name "Lambert Azimuthal" :family "Azimuthal"
+    :extent [-2.0 2.0 -2.0 2.0]
+    :forward (fn [lam phi]
+               (let [d (+ 1.0 (* (cos phi) (cos lam)))]
+                 (when (> d 1e-9)
+                   (let [k (sqrt (/ 2.0 d))]
+                     [(* k (cos phi) (sin lam)) (* k (sin phi))]))))
+    :inverse (fn [x y]
+               (let [r (sqrt (+ (* x x) (* y y)))]
+                 (when (<= r 2.0)
+                   (azimuthal-inverse x y (* 2.0 (asin (/ r 2.0)))))))}
+   {:id :azimuthal-equidistant :name "Azimuthal Equidistant"
+    :family "Azimuthal"
+    :extent [(- pi) pi (- pi) pi]
+    :forward (fn [lam phi]
+               (let [c (acos (clamp-unit (* (cos phi) (cos lam))))]
+                 (if (< c 1e-12)
+                   [0.0 0.0]
+                   (let [k (/ c (sin c))]
+                     [(* k (cos phi) (sin lam)) (* k (sin phi))]))))
+    :inverse (fn [x y]
+               (let [r (sqrt (+ (* x x) (* y y)))]
+                 (when (<= r pi)
+                   (azimuthal-inverse x y r))))}
+   {:id :gnomonic :name "Gnomonic" :family "Azimuthal"
+    :extent [-2.0 2.0 -2.0 2.0]
+    :forward (fn [lam phi]
+               (let [d (* (cos phi) (cos lam))]
+                 (when (> d 0.05)
+                   [(/ (* (cos phi) (sin lam)) d) (/ (sin phi) d)])))
+    :inverse (fn [x y]
+               [(atan x) (atan (/ y (sqrt (+ 1.0 (* x x)))))]))}])
+
+;; --- Conic (standard parallels 20/60, origin 0) ----------------------
+
+(def ^:private phi1 (* 20.0 deg))
+(def ^:private phi2 (* 60.0 deg))
+
+(def ^:private lcc-n
+  (/ (log (/ (cos phi1) (cos phi2)))
+     (log (/ (tan (+ (/ pi 4.0) (/ phi2 2.0)))
+             (tan (+ (/ pi 4.0) (/ phi1 2.0)))))))
+(def ^:private lcc-f
+  (/ (* (cos phi1) (pow (tan (+ (/ pi 4.0) (/ phi1 2.0))) lcc-n)) lcc-n))
+
+(def ^:private albers-n (* 0.5 (+ (sin phi1) (sin phi2))))
+(def ^:private albers-c
+  (+ (* (cos phi1) (cos phi1)) (* 2.0 albers-n (sin phi1))))
+(def ^:private albers-rho0 (/ (sqrt albers-c) albers-n))
+
+(def ^:private eqdc-n (/ (- (cos phi1) (cos phi2)) (- phi2 phi1)))
+(def ^:private eqdc-g (+ (/ (cos phi1) eqdc-n) phi1))
+
+(def ^:private conic
+  [{:id :lambert-conformal-conic :name "Lambert Conformal Conic"
+    :family "Conic"
+    :extent [-4.294032499006342 4.294032499006342
+             -2.4860733224342138 3.839140361602836]
+    :forward (fn [lam phi]
+               (when (> phi (* -60.0 deg))
+                 (let [rho (/ lcc-f
+                              (pow (tan (+ (/ pi 4.0) (/ phi 2.0)))
+                                   lcc-n))]
+                   [(* rho (sin (* lcc-n lam)))
+                    (- lcc-f (* rho (cos (* lcc-n lam))))])))
+    :inverse (fn [x y]
+               (let [rho (sqrt (+ (* x x) (* (- lcc-f y) (- lcc-f y))))
+                     theta (atan2 x (- lcc-f y))]
+                 (if (< rho 1e-12)
+                   [0.0 half-pi]
+                   [(/ theta lcc-n)
+                    (- (* 2.0 (atan (pow (/ lcc-f rho) (/ 1.0 lcc-n))))
+                       half-pi)])))}
+   {:id :albers :name "Albers Equal-Area Conic" :family "Conic"
+    :extent [-2.6199015991894266 2.6199015991894266
+             -0.7350273444076298 2.7258924549067025]
+    :forward (fn [lam phi]
+               (let [rho (/ (sqrt (max 0.0
+                                       (- albers-c
+                                          (* 2.0 albers-n (sin phi)))))
+                            albers-n)]
+                 [(* rho (sin (* albers-n lam)))
+                  (- albers-rho0 (* rho (cos (* albers-n lam))))]))
+    :inverse (fn [x y]
+               (let [rho (sqrt (+ (* x x)
+                                  (* (- albers-rho0 y)
+                                     (- albers-rho0 y))))
+                     theta (atan2 x (- albers-rho0 y))
+                     s (/ (- albers-c (pow (* rho albers-n) 2.0))
+                          (* 2.0 albers-n))]
+                 (when (<= (fabs s) 1.0)
+                   [(/ theta albers-n) (asin s)])))}
+   {:id :equidistant-conic :name "Equidistant Conic" :family "Conic"
+    :extent [-3.4119 3.4119 (- half-pi) 3.1943]
+    :forward (fn [lam phi]
+               (let [rho (- eqdc-g phi)]
+                 [(* rho (sin (* eqdc-n lam)))
+                  (- eqdc-g (* rho (cos (* eqdc-n lam))))]))
+    :inverse (fn [x y]
+               [( / (atan2 x (- eqdc-g y)) eqdc-n)
+                (- eqdc-g (sqrt (+ (* x x)
+                                   (* (- eqdc-g y) (- eqdc-g y)))))])}])
+
+(def registry
+  (vec (concat cylindrical pseudocylindrical pseudoazimuthal
+               azimuthal conic)))
+
+(defn by-id [id] (first (filter #(= id (:id %)) registry)))
+(defn by-name [name] (first (filter #(= name (:name %)) registry)))
+(defn names [] (mapv :name registry))
+
+(defn extent
+  "Frame extent [xmin xmax ymin ymax]; Mercator's y extent follows
+   the latitude-extent parameter (degrees)."
+  [proj phi-max-deg]
+  (if (= :mercator (:id proj))
+    (let [y (mercator-y (* phi-max-deg deg))]
+      [(- pi) pi (- y) y])
+    (:extent proj)))
+
+(defn output-height [proj phi-max-deg w]
+  (let [[xmin xmax ymin ymax] (extent proj phi-max-deg)]
+    (max 1 (long (round (* w (/ (- ymax ymin) (- xmax xmin))))))))
+
+(defn forward [proj lam phi] ((:forward proj) lam phi))
+
+(defn inverse
+  "Inverse with domain validation: nil outside the outline or
+   beyond +/-180 longitude / +/-90 latitude."
+  [proj x y]
+  (let [ll ((:inverse proj) x y)]
+    (when ll
+      (let [[lam phi] ll]
+        (when (and (<= (fabs lam) (+ pi 1e-9))
+                   (<= (fabs phi) (+ half-pi 1e-9)))
+          [(clamp lam (- pi) pi) (clamp phi (- half-pi) half-pi)])))))
