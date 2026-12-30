@@ -29,11 +29,18 @@
         (let [v (- 1.0 (/ (* 2.0 (+ py 0.5)) h))
               [lat-deg x] (core/lat-at-y v)]
           (when (<= (fabs lat-deg) phi-max-deg)
-            (loop [px 0]
-              (when (< px w)
-                (when-let [[u sv] (core/source-uv px py w h phi-max-deg)]
-                  (img-set-pixel dst px py (img-sample src u sv)))
-                (recur (inc px))))))
+            ;; per-row source v; per pixel only lambda/u
+            (let [sv (second (core/source-uv (quot w 2) py w h phi-max-deg))]
+              (loop [px 0]
+                (when (< px w)
+                  (let [u (- (/ (* 2.0 (+ px 0.5)) w) 1.0)
+                        lambda (/ (* core/pi u) x)]
+                    (when (<= (fabs lambda) core/pi)
+                      (img-set-pixel dst px py
+                                     (img-sample src
+                                                 (* 0.5 (+ 1.0 (/ lambda core/pi)))
+                                                 sv))))
+                  (recur (inc px)))))))
         (recur (inc py))))
     dst))
 
