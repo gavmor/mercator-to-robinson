@@ -51,7 +51,7 @@
    :orthographic :lambert-azimuthal :azimuthal-equidistant
    :sinusoidal :waterman-butterfly :cahill-butterfly :cahill-keyes
    :dymaxion :nicolosi :van-der-grinten
-   :healpix ;; Peirce corners are the south pole: valid :boggs :sinu-mollweide]) ;; Gall-Peters is cylindrical: corners are valid
+   :healpix :boggs :sinu-mollweide]) ;; Peirce corners are the south pole: valid ;; Gall-Peters is cylindrical: corners are valid
 
 (defn -main [& _]
   ;; Ghosting: full-frame grid, all projections
