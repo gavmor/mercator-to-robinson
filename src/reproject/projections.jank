@@ -105,7 +105,11 @@
     :forward (fn [lam phi] [(* lam (cos phi)) phi])
     :inverse (fn [x y]
                (when (<= (fabs y) (+ half-pi 1e-12))
-                 [(if (> (fabs (cos y)) 1e-12) (/ x (cos y)) 0.0) y]))}])
+                 ;; pole collapses to x=0; corners must not fold
+                 (when (or (> (fabs (cos y)) 1e-12)
+                           (<= (fabs x) 1e-9))
+                   [(if (> (fabs (cos y)) 1e-12) (/ x (cos y)) 0.0)
+                    y])))}])
 
 ;; --- Pseudocylindrical ---------------------------------------------
 
@@ -207,8 +211,11 @@
           next-th (if (and step (> step lo) (< step hi))
                     step
                     (* 0.5 (+ lo hi)))]
-      (if (or (< (fabs r) 1e-13) (>= i 50)
-              (< (- hi lo) 1e-14))
+      ;; Residual alone is not convergence where f is flat
+      ;; (polar cubic): require a narrow bracket too.
+      (if (or (and (< (fabs r) 1e-13) (< (- hi lo) 1e-10))
+              (>= i 100)
+              (< (- hi lo) 1e-13))
         next-th
         (recur next-th lo hi (inc i))))))
 
@@ -267,10 +274,14 @@
                  (let [theta (asin (clamp-unit (/ y sqrt2)))
                        s (/ (+ (* 2.0 theta) (sin (* 2.0 theta))) pi)]
                    (when (<= (fabs s) 1.000000000001)
-                     [(if (> (fabs (cos theta)) 1e-12)
-                        (/ (* pi x) (* 2.0 sqrt2 (cos theta)))
-                        0.0)
-                      (asin (clamp-unit s))]))))}
+                     ;; at the pole the outline collapses to x=0;
+                     ;; corner points must not fold onto it
+                     (when (or (> (fabs (cos theta)) 1e-12)
+                               (<= (fabs x) 1e-9))
+                       [(if (> (fabs (cos theta)) 1e-12)
+                          (/ (* pi x) (* 2.0 sqrt2 (cos theta)))
+                          0.0)
+                        (asin (clamp-unit s))])))))}
    {:id :eckert-iv :name "Eckert IV" :family "Pseudocylindrical"
     :extent [(- (/ (* 4.0 pi) eckert-c)) (/ (* 4.0 pi) eckert-c)
              (- (/ (* 2.0 pi) eckert-c)) (/ (* 2.0 pi) eckert-c)]

@@ -49,7 +49,7 @@
   [:robinson :mollweide :eckert-iv :eckert-iii :natural-earth
    :equal-earth :kavrayskiy-vii :winkel-tripel :aitoff :hammer
    :orthographic :lambert-azimuthal :azimuthal-equidistant
-   :sinusoidal :gall-peters])
+   :sinusoidal]) ;; Gall-Peters is cylindrical: corners are valid
 
 (defn -main [& _]
   ;; Ghosting: full-frame grid, all projections
