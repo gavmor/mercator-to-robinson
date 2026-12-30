@@ -1,6 +1,6 @@
 # projection-converter
 
-Convert a world map image between standard map projections, easily: load, pick, save PNG. A [cljn-cosmo](https://github.com/gavmor/cljn-cosmo) kit app (kit 0.5.2, `:media/image` + `:ui/file-dialog` capabilities); GUI and CLI are Cosmopolitan APE binaries for Linux/macOS/Windows. It began as a Mercator→Robinson converter.
+Convert a world map image between standard map projections, easily: load, pick, save PNG. A [cljn-cosmo](https://github.com/gavmor/cljn-cosmo) kit app (kit 0.5.3, `:media/image` + `:ui/file-dialog` capabilities); GUI and CLI are Cosmopolitan APE binaries for Linux/macOS/Windows. It began as a Mercator→Robinson converter.
 
 ![GUI: before/after previews and the projection thumbnail gallery](docs/screenshots/gui.png)
 
