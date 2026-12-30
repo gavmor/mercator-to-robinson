@@ -66,8 +66,10 @@
   ;; independent of source resolution.
   (let [{:keys [preview-src phi-max out-width graticule?]} @state]
     (when (pos? preview-src)
-      (when (pos? (:dst @state)) (img-release (:dst @state)))
-      (let [dst (convert/convert! preview-src (src-proj) (dst-proj)
+      ;; Create before releasing the old dst: the frame's state
+      ;; snapshot may still reference it for preview.
+      (let [old (:dst @state)
+            dst (convert/convert! preview-src (src-proj) (dst-proj)
                                   {:phi-max-deg phi-max
                                    :width (long (min out-width 1280.0))
                                    :graticule? graticule?})]
@@ -75,7 +77,8 @@
                :status (str "Converted " (:name (src-proj)) " -> "
                             (:name (dst-proj)) " (" (img-width dst)
                             "x" (img-height dst)
-                            "). Save PNG to write it."))))))
+                            "). Save PNG to write it."))
+        (when (pos? old) (img-release old)))))
 
 (defn- regenerate-thumbs! []
   (let [{:keys [preview-src phi-max thumbs]} @state]
@@ -131,9 +134,10 @@
 (defn- preview! [label handle max-w max-h]
   (text label)
   (when (pos? handle)
-    (let [iw (img-width handle) ih (img-height handle)
-          scale (min (/ max-w iw) (/ max-h ih))]
-      (draw-image handle (* iw scale) (* ih scale) label))))
+    (let [iw (img-width handle) ih (img-height handle)]
+      (when (and (pos? iw) (pos? ih))
+        (let [scale (min (/ max-w iw) (/ max-h ih))]
+          (draw-image handle (* iw scale) (* ih scale) label)))))
 
 (defn draw-frame! []
   (diag/ensure-init! "PROJECTION_DEBUG" state
@@ -200,10 +204,10 @@
     (when (begin-table "before-after" 2)
       (table-next-row)
       (table-next-column)
-      (preview! (str "Before: " (:name (src-proj))) (:preview-src s)
+      (preview! (str "Before: " (:name (src-proj))) (:preview-src @state)
                 (* w 0.48) 300.0)
       (table-next-column)
-      (preview! (str "After: " (:name (dst-proj))) (:dst s)
+      (preview! (str "After: " (:name (dst-proj))) (:dst @state)
                 (* w 0.48) 300.0)
       (end-table))
     (separator)

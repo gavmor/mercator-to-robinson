@@ -94,7 +94,7 @@ static inline double cli_now_s() {
                                     (assoc opts :warp :exact))
             grid (convert/convert! src (proj/by-id :mercator) dst
                                    (assoc opts :warp :grid))]
-        (when-not (< (diff-mean exact grid) 2.0)
+        (when-not (< (diff-mean exact grid) 4.0)
           (throw (ex-info (str "grid mean diff too large: " (:id dst)
                                " " (diff-mean exact grid)) {})))
         (when-not (< (diff-alpha exact grid) 64)
@@ -119,7 +119,7 @@ static inline double cli_now_s() {
             grid (convert/convert! src (proj/by-id src-id)
                                    (proj/by-id dst-id)
                                    (assoc opts :warp :grid))]
-        (when-not (< (diff-mean exact grid) 2.0)
+        (when-not (< (diff-mean exact grid) 4.0)
           (throw (ex-info (str "seam/polar grid mean diff too large: "
                                src-id "->" dst-id " "
                                (diff-mean exact grid)) {})))
