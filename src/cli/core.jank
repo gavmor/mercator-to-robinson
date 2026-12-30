@@ -8,7 +8,11 @@
   (:require [reproject.projections :as proj]
             [reproject.convert :as convert])
   (:include "cstdlib")
-  (:refer-global :rename {std.stod stod std.fabs fabs}))
+  (:include "image_bridge.hpp")
+  (:refer-global :rename {std.stod stod std.fabs fabs
+                          image.create img-create
+                          image.fill_synthetic img-fill
+                          image.release img-release}))
 
 (defn- near? [a b eps] (< (fabs (- a b)) eps))
 
@@ -92,6 +96,23 @@
                    (str "(" (:name src) " -> " (:name dst) ")"))
           (do (println "error:" w)
               (throw (ex-info "convert failed" {})))))
+      "bench"
+      ;; Huge synthetic source -> banded export; time/memory are
+      ;; measured externally (/usr/bin/time -v).
+      (let [w (if a (long (stod a)) 16384)
+            src (img-create w (quot w 2))]
+        (img-fill src)
+        (let [[tag ow oh] (convert/export!
+                           src (or b "/tmp/bench-out.png")
+                           (proj/by-id :mercator)
+                           (proj/by-id :winkel-tripel)
+                           {:phi-max-deg 80.0 :width w
+                            :graticule? true})]
+          (img-release src)
+          (if (= tag :ok)
+            (println "bench wrote" (or b "/tmp/bench-out.png")
+                     (str ow "x" oh) "from synthetic" (str w "x" (quot w 2)))
+            (throw (ex-info (str "bench failed: " ow) {})))))
       "checks" (checks)
-      (println "usage: list | convert <in> <out.png> [source-id]"
+      (println "usage: list | bench [width] [out.png] | convert <in> <out.png> [source-id]"
                "[target-id] [lat-extent-deg] [--graticule] | checks"))))

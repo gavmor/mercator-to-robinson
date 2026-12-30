@@ -38,6 +38,7 @@
                           ui.image draw-image
                           ui.dropped_file dropped-file
                           image.load img-load
+                          image.downscale img-downscale
                           image.width img-width
                           image.height img-height
                           image.save_png img-save-png
@@ -51,9 +52,9 @@
          :src-id :mercator
          :dst-id :robinson
          :phi-max 80.0
-         :out-width 2048.0
+         :out-width 2048.0 ; full-res export width; preview capped
          :graticule? false
-         :src 0 :dst 0
+         :src 0 :preview-src 0 :dst 0
          :thumbs {}
          :status "Loading bundled sample..."}))
 
@@ -61,12 +62,14 @@
 (defn- dst-proj [] (proj/by-id (:dst-id @state)))
 
 (defn- convert! []
-  (let [{:keys [src phi-max out-width graticule?]} @state]
-    (when (pos? src)
+  ;; Interactive preview: cost is bounded by the preview cap,
+  ;; independent of source resolution.
+  (let [{:keys [preview-src phi-max out-width graticule?]} @state]
+    (when (pos? preview-src)
       (when (pos? (:dst @state)) (img-release (:dst @state)))
-      (let [dst (convert/convert! src (src-proj) (dst-proj)
+      (let [dst (convert/convert! preview-src (src-proj) (dst-proj)
                                   {:phi-max-deg phi-max
-                                   :width (long out-width)
+                                   :width (long (min out-width 1280.0))
                                    :graticule? graticule?})]
         (swap! state assoc :dst dst
                :status (str "Converted " (:name (src-proj)) " -> "
@@ -75,14 +78,14 @@
                             "). Save PNG to write it."))))))
 
 (defn- regenerate-thumbs! []
-  (let [{:keys [src phi-max thumbs]} @state]
-    (when (pos? src)
+  (let [{:keys [preview-src phi-max thumbs]} @state]
+    (when (pos? preview-src)
       (doseq [[_ h] thumbs] (img-release h))
       (swap! state assoc :thumbs
              (into {}
                    (map (fn [p]
                           [(:id p)
-                           (convert/convert! src (src-proj) p
+                           (convert/convert! preview-src (src-proj) p
                                              {:phi-max-deg phi-max
                                               :width 256})])
                         proj/registry))))))
@@ -92,20 +95,30 @@
     (if (zero? h)
       (swap! state assoc :status (str "Load failed: " (img-last-error)))
       (do (when (pos? (:src @state)) (img-release (:src @state)))
+          (when (pos? (:preview-src @state))
+            (img-release (:preview-src @state)))
           (when (pos? (:dst @state)) (img-release (:dst @state)))
           (swap! state assoc :src h :dst 0 :src-path path
+                 :preview-src (img-downscale h 1024)
                  :status (str "Loaded " path " (" (img-width h) "x"
                               (img-height h) ")."))
           (regenerate-thumbs!)
           (convert!)))))
 
 (defn- save! []
-  (let [{:keys [dst out-path]} @state]
-    (when (pos? dst)
-      (swap! state assoc :status
-             (if (img-save-png dst out-path)
-               (str "Saved " out-path)
-               (str "Save failed: " (img-last-error)))))))
+  ;; Full-resolution banded streaming export from the original
+  ;; source; peak output memory bounded by band size.
+  (let [{:keys [src out-path phi-max out-width graticule?]} @state]
+    (when (pos? src)
+      (let [[tag w h] (convert/export! src out-path (src-proj)
+                                       (dst-proj)
+                                       {:phi-max-deg phi-max
+                                        :width (long out-width)
+                                        :graticule? graticule?})]
+        (swap! state assoc :status
+               (if (= tag :ok)
+                 (str "Saved " out-path " (" w "x" h ", banded export)")
+                 (str "Save failed: " h)))))))
 
 (defn- pick! [which name]
   (let [p (proj/by-name name)
@@ -166,7 +179,7 @@
       (when (not= v (:phi-max s)) (swap! state assoc :phi-max v)))
     (same-line)
     (set-item-width (* w 0.30))
-    (let [v (slider "Output width (px)" (:out-width s) 512.0 4096.0)]
+    (let [v (slider "Export width (px)" (:out-width s) 512.0 16384.0)]
       (when (not= v (:out-width s)) (swap! state assoc :out-width v)))
     (same-line)
     (let [g (checkbox "Graticule overlay" (:graticule? s))]
@@ -187,7 +200,7 @@
     (when (begin-table "before-after" 2)
       (table-next-row)
       (table-next-column)
-      (preview! (str "Before: " (:name (src-proj))) (:src s)
+      (preview! (str "Before: " (:name (src-proj))) (:preview-src s)
                 (* w 0.48) 300.0)
       (table-next-column)
       (preview! (str "After: " (:name (dst-proj))) (:dst s)

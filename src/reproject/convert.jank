@@ -2,10 +2,15 @@
   "Inverse-sampling conversion between any two registered
    projections over kit :media/image handles. Each output pixel
    inverts the target projection to (lambda, phi), forwards into
-   the source projection, and bilinearly samples the source image
-   (assumed to fill its projection's frame extent exactly).
-   Pixels outside either domain stay transparent. Optional
-   graticule overlay bakes 15-degree lines into the output."
+   the source projection, and samples the source mip pyramid at
+   the level matching the minification footprint, so per-pixel
+   cost is O(1) at any source resolution. Pixels outside either
+   domain stay transparent. Optional graticule overlay bakes
+   15-degree lines into the output.
+
+   Export is banded: horizontal bands of at most ~2M pixels are
+   converted and streamed through the kit PNG writer, so peak
+   output memory is bounded independent of output height."
   (:require [reproject.projections :as proj])
   (:include "image_bridge.hpp")
   (:include "cmath")
@@ -13,12 +18,16 @@
                           image.create img-create
                           image.width img-width
                           image.height img-height
-                          image.sample img-sample
+                          image.build_mip img-build-mip
+                          image.sample_level img-sample-level
                           image.set_pixel img-set-pixel
-                          image.save_png img-save-png
                           image.release img-release
                           image.last_error img-last-error
-                          std.fabs fabs std.floor floor}))
+                          image.png_writer_open png-open
+                          image.png_writer_rows png-rows
+                          image.png_writer_close png-close
+                          std.fabs fabs std.floor floor
+                          std.log log std.round round}))
 
 (def ^:private graticule-pixel
   ;; packed RGBA dark slate, mostly opaque
@@ -30,10 +39,15 @@
         dphi (fabs (- (/ phi step) (floor (+ (/ phi step) 0.5))))]
     (< (* (min dlam dphi) step) threshold)))
 
-(defn convert!
-  "Source handle -> new handle in target projection.
-   opts: {:phi-max-deg 80 :width src-width :graticule? false}"
-  [src src-proj dst-proj opts]
+(defn- mip-level [src-w out-w]
+  (if (<= src-w out-w)
+    0
+    (max 0 (long (round (/ (log (/ src-w out-w)) (log 2.0)))))))
+
+(defn convert-band!
+  "Convert output rows [y0 y1) into a new band handle.
+   opts: {:phi-max-deg 80 :width w :graticule? false}"
+  [src src-proj dst-proj opts y0 y1]
   (let [phi-max (get opts :phi-max-deg 80.0)
         w (get opts :width (img-width src))
         h (proj/output-height dst-proj phi-max w)
@@ -41,9 +55,11 @@
         [sxmin sxmax symin symax] (proj/extent src-proj phi-max)
         grat? (get opts :graticule? false)
         threshold (* 1.4 (/ (- dxmax dxmin) w))
-        dst (img-create w h)]
-    (loop [py 0]
-      (when (< py h)
+        level (mip-level (img-width src) w)
+        band (img-create w (- y1 y0))]
+    (img-build-mip src)
+    (loop [py y0]
+      (when (< py y1)
         (let [y (- dymax (* (/ (+ py 0.5) h) (- dymax dymin)))]
           (loop [px 0]
             (when (< px w)
@@ -59,24 +75,53 @@
                         (when (and (>= u 0.0) (<= u 1.0)
                                    (>= v 0.0) (<= v 1.0))
                           (img-set-pixel
-                           dst px py
+                           band px (- py y0)
                            (if (and grat?
                                     (near-graticule? lam phi threshold))
                              graticule-pixel
-                             (img-sample src u v)))))))))
+                             (img-sample-level src u v level)))))))))
               (recur (inc px)))))
         (recur (inc py))))
-    dst))
+    band))
+
+(defn convert!
+  "Whole conversion into one handle (previews/thumbnails)."
+  [src src-proj dst-proj opts]
+  (let [phi-max (get opts :phi-max-deg 80.0)
+        w (get opts :width (img-width src))
+        h (proj/output-height dst-proj phi-max w)]
+    (convert-band! src src-proj dst-proj opts 0 h)))
+
+(defn export!
+  "Banded streaming export from a source handle.
+   Returns [:ok w h] or [:err msg]."
+  [src out-path src-proj dst-proj opts]
+  (let [phi-max (get opts :phi-max-deg 80.0)
+        w (get opts :width (img-width src))
+        h (proj/output-height dst-proj phi-max w)
+        band-rows (max 1 (quot 2000000 w))
+        writer (png-open out-path w h)]
+    (if (zero? writer)
+      [:err (img-last-error)]
+      (let [ok (loop [y0 0]
+                 (if (>= y0 h)
+                   true
+                   (let [y1 (min h (+ y0 band-rows))
+                         band (convert-band! src src-proj dst-proj
+                                             opts y0 y1)
+                         wrote (png-rows writer band)]
+                     (img-release band)
+                     (if wrote (recur y1) false))))]
+        (if (and ok (png-close writer))
+          [:ok w h]
+          [:err (img-last-error)])))))
 
 (defn convert-file!
-  "Load, convert, save. Returns [:ok w h] or [:err msg]."
+  "Load, banded-export. Returns [:ok w h] or [:err msg]."
   [in-path out-path src-proj dst-proj opts]
   (let [src (img-load in-path)]
     (if (zero? src)
       [:err (img-last-error)]
-      (let [dst (convert! src src-proj dst-proj opts)
-            ok (img-save-png dst out-path)
-            w (img-width dst) h (img-height dst)]
+      (let [result (export! src out-path src-proj dst-proj opts)]
         (img-release src)
-        (img-release dst)
-        (if ok [:ok w h] [:err (img-last-error)])))))
+        result))))
