@@ -26,7 +26,7 @@ The Tissot overlay stamps true 5°-radius small circles (centres every 30°, lat
 
 GUI: `projection-converter.com` — the bundled sample loads automatically with a thumbnail gallery generated from it; click any thumbnail to convert into that projection. Drag and drop an image onto the window, or enter a path and **Load**. Source/target combos, **Swap**, Mercator latitude-extent and output-width sliders, optional 15° graticule and Tissot indicatrix overlays, large before/after previews, **Save PNG**.
 
-CLI: `projection-converter-cli.com list`, `convert <in> <out.png> [source-id] [target-id] [lat-extent-deg] [--graticule] [--tissot] [--authalic]` (defaults mercator → robinson, extent 80), `checks`.
+CLI: `projection-converter-cli.com list`, `convert <in> <out.png> [source-id] [target-id] [lat-extent-deg] [--graticule] [--tissot] [--authalic]` (defaults mercator → robinson, extent 80), `checks` (reference/round-trip plus grid-vs-exact warp checks; runs once in the CI build job), `checks-quick` (reference/round-trip only; per-OS smoke jobs).
 
 ## Input requirements
 

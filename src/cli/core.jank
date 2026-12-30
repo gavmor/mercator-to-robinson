@@ -5,7 +5,9 @@
              [--graticule] [--tissot] [--exact] [--authalic]
      bench [width] [out.png] [--exact]
      bench-compare [width]
-     checks
+     checks        reference/round-trip + grid-vs-exact warp checks
+     checks-quick  reference/round-trip only (per-OS smoke jobs;
+                   full checks run once in the build job)
    Defaults: mercator -> robinson, extent 80."
   (:require [reproject.projections :as proj]
             [reproject.convert :as convert])
@@ -100,14 +102,19 @@ static inline double cli_now_s() {
   "Grid warp vs exact reference across every target projection
    (built binary only: :media/image symbols are not in host JIT).
    Mean channel diff small; silhouette preserved by mixed-cell
-   exact fixup. Alpha tolerance 128px at 320 wide: interrupted/
-   polyhedral outlines (Peirce corners) sit at 64."
+   exact fixup. Alpha tolerance 128px: interrupted/polyhedral
+   outlines (Peirce corners) sat at 64 at 320 wide.
+   CI budget (release ran >1h): 256 wide (0.64x the pixels of
+   320; grid step 16 still gives 16x~8 cells, plenty to exercise
+   interpolation + mixed-cell fixup), graticule on but tissot
+   off -- tissot is stamped identically over both engines after
+   the warp, so it cannot show a warp diff, only mask one.
+   Runs once, in the build job; smoke jobs use checks-quick."
   []
   (let [src (img-create 512 256)]
     (img-fill src)
     (doseq [dst proj/registry]
-      (let [opts {:phi-max-deg 80.0 :width 320 :graticule? true
-             :tissot? true}
+      (let [opts {:phi-max-deg 80.0 :width 256 :graticule? true}
             exact (convert/convert! src (proj/by-id :mercator) dst
                                     (assoc opts :warp :exact))
             grid (convert/convert! src (proj/by-id :mercator) dst
@@ -122,18 +129,22 @@ static inline double cli_now_s() {
         (img-release grid)))
     ;; Seam/polar traps: non-Mercator sources whose UV field wraps
     ;; the antimeridian or folds at poles/outline (orthographic,
-    ;; sinusoidal, hammer) into azimuthal/pseudocylindrical and
-    ;; interrupted/polyhedral targets (their lobes are the
-    ;; mixed-validity/seam shape).
+    ;; sinusoidal, hammer) into interrupted/polyhedral targets
+    ;; (their lobes are the mixed-validity/seam shape) plus
+    ;; robinson/orthographic as smooth pseudocylindrical/azimuthal
+    ;; representatives. Trimmed from 13 targets for CI time:
+    ;; cahill-butterfly duplicates waterman geometry, and
+    ;; mollweide/lambert-azimuthal/nicolosi are smooth targets
+    ;; already covered as Mercator-source targets above; the
+    ;; seam risk lives in the interrupted/polyhedral lobes, all
+    ;; of which stay. 5 sources x 9 targets = 45 pairs (was 65).
     (doseq [src-id [:equirectangular :sinusoidal :orthographic
                     :hammer :stereographic]
-            dst-id [:robinson :orthographic :mollweide
-                    :lambert-azimuthal :waterman-butterfly
-                    :cahill-butterfly :cahill-keyes :dymaxion
+            dst-id [:robinson :orthographic
+                    :waterman-butterfly :cahill-keyes :dymaxion
                     :peirce-quincuncial :healpix :boggs
-                    :sinu-mollweide :nicolosi]]
-      (let [opts {:phi-max-deg 80.0 :width 320 :graticule? true
-             :tissot? true}
+                    :sinu-mollweide]]
+      (let [opts {:phi-max-deg 80.0 :width 256 :graticule? true}
             exact (convert/convert! src (proj/by-id src-id)
                                     (proj/by-id dst-id)
                                     (assoc opts :warp :exact))
@@ -152,7 +163,7 @@ static inline double cli_now_s() {
         (img-release grid)))
     (img-release src)
     (println "warp checks passed:" (count proj/registry)
-             "targets + seam/polar pairs (tissot on)")))
+             "targets + 45 seam/polar pairs at 256 wide")))
 
 (defn- find-proj [id-str fallback]
   (if id-str
@@ -237,6 +248,10 @@ static inline double cli_now_s() {
             (img-release exact)))
         (img-release src))
       "checks" (do (checks) (warp-checks))
+      ;; Reference/round-trip only: per-OS smoke jobs verify the
+      ;; shipped binary runs its math on that OS; the expensive
+      ;; grid-vs-exact warp checks run once in the build job.
+      "checks-quick" (checks)
       (println "usage: list | bench [width] [out.png] [--exact] | bench-compare [width]"
                "| convert <in> <out.png> [source-id] [target-id] [lat-extent-deg]"
-               "[--graticule] [--tissot] [--exact] [--authalic] | checks"))))
+               "[--graticule] [--tissot] [--exact] [--authalic] | checks | checks-quick"))))

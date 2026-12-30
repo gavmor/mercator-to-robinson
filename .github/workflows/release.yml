@@ -13,11 +13,15 @@ jobs:
     uses: gavmor/cljn-cosmo/.github/workflows/build-app.yml@v0.5.4
     with:
       artifact-name: projection-ape
+      # Full checks (incl. warp-checks) run once here; smoke jobs
+      # use checks-quick. bench-compare is not in CI: it only
+      # prints timings/diffs (no assertions) and its 6 exact
+      # renders at 1024 cost ~60 warp-check renders; run it
+      # locally via the CLI when tuning the grid warp.
       test-command: |
         "$JANK_BIN" -I "$KIT_DIR/cpp" --module-path src:test:$KIT_DIR/src run-main reproject.projections-test
         "$JANK_BIN" -I "$KIT_DIR/cpp" --module-path src:test:$KIT_DIR/src run-main reproject.core-test
         ./target/projection-converter-cli.com checks
-        ./target/projection-converter-cli.com bench-compare 1024
         "$JANK_BIN" -I "$KIT_DIR/cpp" --module-path src:test:$KIT_DIR/src run-main reproject.gui-acceptance-test
   smoke-linux:
     needs: build
@@ -33,7 +37,7 @@ jobs:
       - name: Smoke test
         run: |
           chmod +x target/projection-converter.com target/projection-converter-cli.com
-          ./target/projection-converter-cli.com checks | tee /tmp/c.out
+          ./target/projection-converter-cli.com checks-quick | tee /tmp/c.out
           grep -q "checks passed" /tmp/c.out
           ./target/projection-converter-cli.com list | tee /tmp/l.out
           grep -q "winkel-tripel" /tmp/l.out
@@ -54,7 +58,7 @@ jobs:
       - name: macOS smoke
         run: |
           chmod +x target/projection-converter.com target/projection-converter-cli.com
-          sh -c './target/projection-converter-cli.com checks' | grep -q "checks passed"
+          sh -c './target/projection-converter-cli.com checks-quick' | grep -q "checks passed"
           sh -c './target/projection-converter-cli.com convert resources/mercator-world.png /tmp/robinson.png mercator robinson 80' | grep -q 2048x1039
           JANK_GUI_FRAMES=60 perl -e 'alarm 120; exec @ARGV' sh -c ./target/projection-converter.com | tee /tmp/gui.out
           grep -qE "gui: [0-9]+ frames" /tmp/gui.out
@@ -74,7 +78,7 @@ jobs:
       - name: Windows smoke
         shell: pwsh
         run: |
-          $q = & .\target\projection-converter-cli.com checks
+          $q = & .\target\projection-converter-cli.com checks-quick
           $q
           if (($q -join "`n") -notmatch "checks passed") { throw "checks failed" }
           $env:JANK_GUI_FRAMES = "60"
