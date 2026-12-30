@@ -1,5 +1,5 @@
 {:app/name "mercator-to-robinson"
- :kit/version "0.4.13"
+ :kit/version "0.4.14"
  :binaries
  [{:name "mercator-to-robinson" :kind :gui :entry studio.core
    :capabilities #{:ui/core :ui/test-driver :media/image}}

@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    uses: gavmor/cljn-cosmo/.github/workflows/build-app.yml@v0.4.13
+    uses: gavmor/cljn-cosmo/.github/workflows/build-app.yml@v0.4.14
     with:
       artifact-name: mercator-ape
       test-command: |
@@ -93,7 +93,7 @@ jobs:
           tag="main-${GITHUB_SHA::7}"
           cd target
           cp ../resources/mercator-world.png . && sha256sum mercator-to-robinson.com mercator-to-robinson-cli.com mercator-world.png > SHA256SUMS
-          notes="APE binaries from ${GITHUB_SHA} (green main), built by cljn-cosmo kit 0.4.13 from app.edn. Sample map: public domain (NASA Blue Marble via Wikimedia Commons)."
+          notes="APE binaries from ${GITHUB_SHA} (green main), built by cljn-cosmo kit 0.4.14 from app.edn. Sample map: public domain (NASA Blue Marble via Wikimedia Commons)."
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" mercator-to-robinson.com mercator-to-robinson-cli.com mercator-world.png SHA256SUMS --clobber
           else

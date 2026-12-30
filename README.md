@@ -1,6 +1,6 @@
 # mercator-to-robinson
 
-Convert a Mercator projection world map image to a Robinson projection map, easily: load, convert, save PNG. A [cljn-cosmo](https://github.com/gavmor/cljn-cosmo) kit app (kit 0.4.13, `:media/image` capability); GUI and CLI are Cosmopolitan APE binaries for Linux/macOS/Windows.
+Convert a Mercator projection world map image to a Robinson projection map, easily: load, convert, save PNG. A [cljn-cosmo](https://github.com/gavmor/cljn-cosmo) kit app (kit 0.4.14, `:media/image` capability); GUI and CLI are Cosmopolitan APE binaries for Linux/macOS/Windows.
 
 ## Use
 
