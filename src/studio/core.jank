@@ -145,7 +145,7 @@
     (load! "/zip/mercator-world.png"))
   (swap! state update :frames inc)
   (let [dropped (dropped-file)]
-    (when (and dropped (not= "" dropped))
+    (when (not= "" dropped)
       (load! dropped)))
   (begin-root "Map Projection Converter")
   (let [s @state
