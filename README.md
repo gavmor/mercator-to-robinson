@@ -1,10 +1,18 @@
 # projection-converter
 
-Convert a world map image between standard map projections, easily: load, pick, save PNG. A [cljn-cosmo](https://github.com/gavmor/cljn-cosmo) kit app (kit 0.4.17, `:media/image` capability); GUI and CLI are Cosmopolitan APE binaries for Linux/macOS/Windows. It began as a Mercator→Robinson converter.
+Convert a world map image between standard map projections, easily: load, pick, save PNG. A [cljn-cosmo](https://github.com/gavmor/cljn-cosmo) kit app (kit 0.5.1, `:media/image` capability); GUI and CLI are Cosmopolitan APE binaries for Linux/macOS/Windows. It began as a Mercator→Robinson converter.
+
+![Mercator sample converted to Winkel Tripel with the 15° graticule overlay](docs/screenshots/winkel-graticule.png)
 
 ## Projections
 
 23 projections, any source → any target, spherical formulas verified against PROJ: Mercator, Equirectangular, Miller, Gall-Peters, Sinusoidal, Robinson, Mollweide, Eckert IV, Eckert III, Natural Earth, Equal Earth, Kavrayskiy VII, Winkel Tripel, Aitoff, Hammer, Orthographic, Stereographic, Lambert Azimuthal, Azimuthal Equidistant, Gnomonic, Lambert Conformal Conic, Albers Equal-Area Conic, Equidistant Conic. Azimuthal projections centre on (0°, 0°); conics use standard parallels 20°/60°.
+
+![All 23 projections, converted from the bundled Mercator sample](docs/screenshots/gallery.png)
+
+| Robinson | Orthographic |
+|---|---|
+| ![Robinson](docs/screenshots/robinson.png) | ![Orthographic](docs/screenshots/orthographic.png) |
 
 ## Use
 
@@ -18,7 +26,7 @@ The source must fill its projection's frame edge to edge (longitude −180° to 
 
 Formulas are maintained in-app and verified against PROJ reference values rather than vendoring PROJ/GeographicLib; see [docs/projection-libraries.md](docs/projection-libraries.md) for the evaluation and the conditions that would change it.
 
-Conversion is inverse sampling over the source mip pyramid (per-pixel cost O(1) at any source resolution). The default engine is a GDAL-style approximate transformer: jank evaluates the exact inverse mapping only at coarse grid nodes (every 16px) and the kit batch warp (`image.warp_*`, kit 0.4.17) interpolates source UV in C++ per pixel, so jank/C++ boundary crossings are O(grid nodes), not O(pixels); outline cells are exact-rendered over the warp. `--exact` selects the per-pixel jank reference engine. `bench-compare [width]` reports exact vs grid (32/16/8) time and pixel diffs across projection families. See `src/reproject/projections.jank` and `src/reproject/convert.jank`.
+Conversion is inverse sampling over the source mip pyramid (per-pixel cost O(1) at any source resolution). The default engine is a GDAL-style approximate transformer: jank evaluates the exact inverse mapping only at coarse grid nodes (every 16px) and the kit batch warp (`image.warp_*`, kit 0.5.1) interpolates source UV in C++ per pixel, so jank/C++ boundary crossings are O(grid nodes), not O(pixels); outline cells are exact-rendered over the warp. `--exact` selects the per-pixel jank reference engine. `bench-compare [width]` reports exact vs grid (32/16/8) time and pixel diffs across projection families. See `src/reproject/projections.jank` and `src/reproject/convert.jank`.
 
 Large resolutions: interaction is preview-resolution independent of source size (preview source capped at 1024px, interactive convert at 1280px, gallery thumbnails at 256px). Full-resolution export (width slider to 16384px) converts in horizontal bands of at most ~2M pixels and streams through the kit PNG writer, so peak output memory is bounded independent of output height. `projection-converter-cli.com bench [width] [out.png]` exports a huge synthetic source for timing/memory measurement.
 
