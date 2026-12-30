@@ -3,17 +3,126 @@
             [reproject.convert :as convert]
             [cli.core :as cli])
   (:include "image_bridge.hpp")
-  (:refer-global :rename {image.create img-create
+  (:include "cmath")
+  (:refer-global :rename {std.fabs fabs
+                          image.create img-create
                           image.fill_synthetic img-fill
                           image.diff_mean diff-mean
                           image.diff_alpha_mismatch diff-alpha
                           image.release img-release}))
+
+(defn- check [label ok]
+  (when-not ok
+    (throw (ex-info (str "core-test FAILED: " label) {}))))
+
+(defn- near? [a b eps] (< (fabs (- a b)) eps))
+(defn- finite-xy? [xy]
+  (and xy (let [[x y] xy]
+            (and (= x x) (= y y)
+                 (< (fabs x) 1e6) (< (fabs y) 1e6)))))
+
+(defn- ghost-grid-check
+  "Every point of a 21x21 grid over the frame extent either
+   inverts to nil (outside the outline) or forwards back to
+   itself: no ghost continents folded into the margins."
+  [p]
+  (let [[xmin xmax ymin ymax] (proj/extent p 80.0)]
+    (doseq [i (range 21) j (range 21)]
+      (let [x (+ xmin (* (/ (+ i 0.5) 21.0) (- xmax xmin)))
+            y (+ ymin (* (/ (+ j 0.5) 21.0) (- ymax ymin)))
+            ll (proj/inverse p x y)]
+        (when ll
+          (let [[lam phi] ll
+                xy (proj/forward p lam phi)]
+            (check (str (:id p) " ghost at " x "," y
+                        " -> " lam "," phi " -> " xy)
+                   (and (finite-xy? xy)
+                        (near? (first xy) x 1e-6)
+                        (near? (second xy) y 1e-6)))))))))
+
+(defn- pole-check [p]
+  (doseq [phi [proj/half-pi (- proj/half-pi)
+               (* 89.999999 proj/deg) (* -89.999999 proj/deg)
+               (* 89.9999 proj/deg) (* -89.9999 proj/deg)]]
+    (let [xy (proj/forward p 0.7 phi)]
+      (check (str (:id p) " pole forward " phi " -> " xy)
+             (or (nil? xy) (finite-xy? xy))))))
+
+(def ^:private bounded-outline-ids
+  ;; Frame corners lie outside these outlines: inverse must be nil.
+  [:robinson :mollweide :eckert-iv :eckert-iii :natural-earth
+   :equal-earth :kavrayskiy-vii :winkel-tripel :aitoff :hammer
+   :orthographic :lambert-azimuthal :azimuthal-equidistant
+   :sinusoidal :gall-peters])
 
 (defn -main [& _]
   (cli/checks)
   (assert (= 23 (count proj/registry)))
   (assert (= "Robinson" (:name (proj/by-id :robinson))))
   (assert (nil? (proj/inverse (proj/by-id :orthographic) 0.9 0.9)))
+  ;; Ghosting: full-frame grid, all projections
+  (doseq [p proj/registry] (ghost-grid-check p))
+  ;; Corners of bounded outlines invert to nil
+  (doseq [id bounded-outline-ids]
+    (let [p (proj/by-id id)
+          [xmin xmax ymin ymax] (proj/extent p 80.0)]
+      (doseq [[x y] [[xmin ymin] [xmin ymax] [xmax ymin] [xmax ymax]]]
+        (check (str id " corner " x "," y " must be nil")
+               (nil? (proj/inverse p x y))))))
+  ;; Explicit out-of-domain guards (clamp-and-fold regressions)
+  (check "gall-peters above frame"
+         (nil? (proj/inverse (proj/by-id :gall-peters) 0.0 1.43)))
+  (check "robinson above frame"
+         (nil? (proj/inverse (proj/by-id :robinson) 0.0 1.36)))
+  (check "mollweide above frame"
+         (nil? (proj/inverse (proj/by-id :mollweide) 0.0 1.43)))
+  (check "sinusoidal above pole"
+         (nil? (proj/inverse (proj/by-id :sinusoidal) 0.0 1.6)))
+  (check "kavrayskiy above pole"
+         (nil? (proj/inverse (proj/by-id :kavrayskiy-vii) 0.0 1.6)))
+  (check "mercator sinh overflow"
+         (nil? (proj/inverse (proj/by-id :mercator) 0.0 800.0)))
+  (check "lcc below -60 clip"
+         (nil? (proj/inverse (proj/by-id :lambert-conformal-conic)
+                             2.0 -2.4860733224342138)))
+  ;; Trig domain creep: exact-edge asin arguments still invert
+  (check "mollweide top edge"
+         (some? (proj/inverse (proj/by-id :mollweide)
+                              0.0 (* proj/sqrt2 1.0000000000005))))
+  (check "gall-peters top edge"
+         (some? (proj/inverse (proj/by-id :gall-peters)
+                              0.0 proj/sqrt2)))
+  (check "hammer rim"
+         (some? (proj/inverse (proj/by-id :hammer)
+                              (* 2.0 proj/sqrt2) 0.0)))
+  ;; Poles and near-poles: finite or nil, never NaN/hang
+  (doseq [p proj/registry] (pole-check p))
+  (let [[_ y] (proj/forward (proj/by-id :mollweide)
+                            0.7 (* 89.999999 proj/deg))]
+    (check "mollweide near-pole y" (near? y proj/sqrt2 1e-6)))
+  (let [[_ y] (proj/forward (proj/by-id :eckert-iv)
+                            0.7 (* 89.999999 proj/deg))
+        ymax (nth (proj/extent (proj/by-id :eckert-iv) 80.0) 3)]
+    (check "eckert-iv near-pole y" (near? y ymax 1e-6)))
+  ;; Robinson cubic spline vs PROJ (pyproj, lon 30): linear table
+  ;; interpolation missed the 87.5 case by 0.0024 in y.
+  (doseq [[lat rx ry] [[87.5 0.2447502184 1.3385706559]
+                       [42.5 0.4040855981 0.7120267669]
+                       [-67.5 0.3286095240 -1.1051735918]
+                       [2.5 0.4442011524 0.0419212994]]]
+    (let [[x y] (proj/forward (proj/by-id :robinson)
+                              (* 30.0 proj/deg) (* lat proj/deg))]
+      (check (str "robinson PROJ lat " lat)
+             (and (near? x rx 1e-6) (near? y ry 1e-6)))))
+  ;; Authalic latitude: known WGS84 value + round-trip
+  (check "authalic 45deg"
+         (near? (/ (proj/authalic-latitude (* 45.0 proj/deg)) proj/deg)
+                44.8717028734 1e-9))
+  (doseq [lat [-80.0 -45.0 -10.0 0.0 10.0 45.0 80.0]]
+    (check (str "authalic round-trip " lat)
+           (near? (proj/geodetic-latitude
+                   (proj/authalic-latitude (* lat proj/deg)))
+                  (* lat proj/deg) 1e-12)))
   ;; Grid warp vs exact reference across every target projection:
   ;; mean channel diff small, silhouette (alpha presence) preserved
   ;; by the mixed-cell exact fixup.

@@ -6,7 +6,11 @@
    the level matching the minification footprint, so per-pixel
    cost is O(1) at any source resolution. Pixels outside either
    domain stay transparent. Optional graticule overlay bakes
-   15-degree lines into the output.
+   15-degree lines into the output. Optional :authalic? treats
+   the target's spherical latitude as authalic and converts to
+   geodetic (WGS84) before sampling the source, for compositing
+   against geodetic/Web-Mercator data (~20 km mid-latitude shift
+   otherwise).
 
    Two engines: :exact evaluates the inverse mapping per pixel in
    jank (correctness reference/fallback); :grid (default) is the
@@ -67,6 +71,7 @@
      :dxmin dxmin :dxmax dxmax :dymin dymin :dymax dymax
      :sxmin sxmin :sxmax sxmax :symin symin :symax symax
      :grat? (get opts :graticule? false)
+     :authalic? (get opts :authalic? false)
      :threshold (* 1.4 (/ (- dxmax dxmin) w))
      :level (mip-level (img-width src) w)}))
 
@@ -74,13 +79,16 @@
   "Exact inverse mapping at output pixel (px,py):
    [u v lam phi] or nil outside either domain."
   [{:keys [src-proj dst-proj w h dxmin dxmax dymin dymax
-           sxmin sxmax symin symax]} px py]
+           sxmin sxmax symin symax authalic?]} px py]
   (let [x (+ dxmin (* (/ (+ px 0.5) w) (- dxmax dxmin)))
         y (- dymax (* (/ (+ py 0.5) h) (- dymax dymin)))
         ll (proj/inverse dst-proj x y)]
     (when ll
       (let [[lam phi] ll
-            xy (proj/forward src-proj lam phi)]
+            src-phi (if authalic?
+                      (proj/geodetic-latitude phi)
+                      phi)
+            xy (proj/forward src-proj lam src-phi)]
         (when xy
           (let [[sx sy] xy
                 u (/ (- sx sxmin) (- sxmax sxmin))
