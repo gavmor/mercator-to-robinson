@@ -705,9 +705,32 @@
 (def ^:private waterman-cos30 (cos (* 30.0 deg)))
 (def ^:private waterman-sin30 (sin (* 30.0 deg)))
 
-(defn- waterman-forward [lam phi]
-  (let [i (waterman-face-index lam phi)
-        [px py] (waterman-project i lam phi)
+(def ^:private waterman-face-centroids
+  (mapv (fn [face]
+          (let [sum (reduce (fn [acc c] (mapv + acc (cartesian c)))
+                            [0.0 0.0 0.0] face)
+                n (sqrt (dot3 sum sum))]
+            (mapv #(/ % n) sum)))
+        waterman-faces))
+
+(defn- waterman-in-face?
+  "Candidate inside face i's spherical polygon (edge half-planes,
+   small tolerance so shared edges/vertices belong to both sides)."
+  [i lam phi]
+  (let [p [(* (cos phi) (cos lam)) (* (cos phi) (sin lam)) (sin phi)]
+        face (nth waterman-faces i)
+        centroid (nth waterman-face-centroids i)
+        n (count face)]
+    (every? (fn [k]
+              (let [normal (cross3 (cartesian (nth face k))
+                                   (cartesian
+                                    (nth face (mod (inc k) n))))]
+                (>= (* (dot3 normal p) (dot3 normal centroid))
+                    -1e-12)))
+            (range n))))
+
+(defn- waterman-forward-face [i lam phi]
+  (let [[px py] (waterman-project i lam phi)
         t (nth waterman-transforms i)
         ;; screen coords, then flip y up
         [sx sy] (if t
@@ -719,6 +742,9 @@
         rx (- (* waterman-cos30 sx) (* (- waterman-sin30) sy))
         ry (+ (* (- waterman-sin30) sx) (* waterman-cos30 sy))]
     [(- rx (/ sqrt2 2.0)) ry]))
+
+(defn- waterman-forward [lam phi]
+  (waterman-forward-face (waterman-face-index lam phi) lam phi))
 
 (defn- waterman-inverse [x y]
   (let [rx (+ x (/ sqrt2 2.0))
@@ -743,12 +769,13 @@
                               (nth inv 5))])
                         [sx sy])
               [lam phi] (waterman-unproject i px py)
-              ;; Accept only a candidate that forwards back to the
-              ;; queried point: exact domain guard for the
-              ;; interrupted outline, immune to face-selection
-              ;; tie-breaking on shared edges/corners.
-              fwd (waterman-forward lam phi)]
-          (if (and fwd
+              ;; Accept only a candidate inside this face that
+              ;; forwards (through this face) back to the queried
+              ;; point: exact domain guard for the interrupted
+              ;; outline, immune to face-selection tie-breaking
+              ;; on shared edges and octahedron vertices.
+              fwd (waterman-forward-face i lam phi)]
+          (if (and (waterman-in-face? i lam phi)
                    (< (fabs (- (first fwd) x)) 1e-6)
                    (< (fabs (- (second fwd) y)) 1e-6))
             [lam phi]
