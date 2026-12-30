@@ -189,8 +189,18 @@
                              (node-at (inc gx) gy)
                              (node-at gx (inc gy))
                              (node-at (inc gx) (inc gy))]
-                    n (count (filter identity corners))]
-                (when (or (and (pos? n) (< n 4)) (seam? corners))
+                    ;; Cell centre sample: a lobe cut or tip can
+                    ;; cross a cell whose four nodes are all valid
+                    ;; (or all invalid), leaving the bilinear warp
+                    ;; painting across the cut (or missing the tip)
+                    ;; with no mixed-validity signal at the nodes.
+                    centre (pixel-uv
+                            ctx
+                            (long (round (* (+ gx 0.5) step-x)))
+                            (+ y0 (long (round (* (+ gy 0.5) step-y)))))
+                    samples (conj corners centre)
+                    n (count (filter identity samples))]
+                (when (or (and (pos? n) (< n 5)) (seam? samples))
                   (loop [py (+ y0 (long (floor (* gy step-y))))]
                     (when (< py (min y1 (+ y0 (long (ceil (* (inc gy) step-y))))))
                       (loop [px (long (floor (* gx step-x)))]
