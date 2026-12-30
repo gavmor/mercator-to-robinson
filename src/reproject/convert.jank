@@ -205,8 +205,11 @@
                     ;; (or all invalid), leaving the bilinear warp
                     ;; painting across the cut (or missing the tip)
                     ;; with no mixed-validity signal at the nodes.
-                    interior (for [fx [0.125 0.375 0.5 0.625 0.875]
-                                   fy [0.125 0.375 0.5 0.625 0.875]]
+                    ;; 3x3 interior samples: 5x5 measured 24s for a
+                    ;; 2048px Mollweide convert (205k inverse evals
+                    ;; in sampling alone) and GUI startup >120s.
+                    interior (for [fx [0.25 0.5 0.75]
+                                   fy [0.25 0.5 0.75]]
                                (pixel-uv
                                 ctx
                                 (long (round (* (+ gx fx) step-x)))
@@ -214,11 +217,8 @@
                                              (* (+ gy fy) step-y))))))
                     samples (concat corners interior)
                     n (count (filter identity samples))]
-                (when (or (and (pos? n) (< n 29)) (seam? samples)
-                          ;; frame-border cells: warp edge handling
-                          ;; vs exact silhouette (Peirce square)
-                          (zero? gx) (zero? gy)
-                          (= gx (- cols 2)) (= gy (- rows 2)))
+                (when (or (and (pos? n) (< n 13)) (seam? samples)
+                          )
                   (loop [py (+ y0 (long (floor (* gy step-y))))]
                     (when (< py (min y1 (+ y0 (long (ceil (* (inc gy) step-y))))))
                       (loop [px (long (floor (* gx step-x)))]

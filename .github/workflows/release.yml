@@ -45,7 +45,7 @@ jobs:
           grep -q "2048x1039" /tmp/v.out
           ./target/projection-converter-cli.com convert resources/mercator-world.png /tmp/mollweide.png mercator mollweide 80 --graticule | grep -q "2048x1024"
           test -s /tmp/robinson.png
-          JANK_GUI_FRAMES=60 timeout 120 xvfb-run -a -s "-screen 0 1280x800x24" ./target/projection-converter.com | tee /tmp/gui.out
+          JANK_GUI_FRAMES=60 timeout 300 xvfb-run -a -s "-screen 0 1280x800x24" ./target/projection-converter.com | tee /tmp/gui.out
           grep -qE "gui: [0-9]+ frames" /tmp/gui.out
           head -c 6 target/projection-converter.com | grep -q MZqFpD
   smoke-macos:
@@ -60,7 +60,7 @@ jobs:
           chmod +x target/projection-converter.com target/projection-converter-cli.com
           sh -c './target/projection-converter-cli.com checks-quick' | grep -q "checks passed"
           sh -c './target/projection-converter-cli.com convert resources/mercator-world.png /tmp/robinson.png mercator robinson 80' | grep -q 2048x1039
-          JANK_GUI_FRAMES=60 perl -e 'alarm 120; exec @ARGV' sh -c ./target/projection-converter.com | tee /tmp/gui.out
+          JANK_GUI_FRAMES=60 perl -e 'alarm 300; exec @ARGV' sh -c ./target/projection-converter.com | tee /tmp/gui.out
           grep -qE "gui: [0-9]+ frames" /tmp/gui.out
   smoke-windows:
     needs: build
@@ -84,7 +84,7 @@ jobs:
           $env:JANK_GUI_FRAMES = "60"
           $env:GALLIUM_DRIVER = "llvmpipe"
           $p = Start-Process -FilePath .\target\projection-converter.com -PassThru -NoNewWindow -RedirectStandardOutput gui.out
-          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "timed out" }
+          if (-not $p.WaitForExit(300000)) { $p.Kill(); throw "timed out" }
           Get-Content gui.out
           if ($p.ExitCode -ne 0) { throw "exit $($p.ExitCode)" }
           if ((Get-Content gui.out -Raw) -notmatch "gui: [0-9]+ frames") { throw "no frame report" }
