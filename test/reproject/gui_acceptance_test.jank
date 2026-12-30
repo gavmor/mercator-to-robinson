@@ -76,7 +76,9 @@
       (click! "Redo stroke")
       (assert-label! "Strokes: 1")
       (click! "Browse source...")
-      (assert-label! "Open image")
+      ;; dialog title is a window, not a text item; Cancel proves it opened
+      (when-not (check! (td/exists? "**/Cancel") "exists Cancel")
+        (throw (ex-info "file dialog did not open" {})))
       (click! "Cancel")
       (assert-label! "Projection gallery")
       (click! "Save PNG")

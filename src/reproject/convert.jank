@@ -407,6 +407,7 @@
                  (exact-band! ctx y0 y1)
                  (grid-band! ctx opts y0 y1))]
       (when (:tissot? ctx) (draw-tissot! ctx band y0 y1))
+      (when (seq (:strokes ctx)) (draw-strokes! ctx band y0 y1))
       band)))
 
 (defn convert!
