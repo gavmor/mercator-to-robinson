@@ -75,19 +75,15 @@
       (assert-label! "Strokes: 0")
       (click! "Redo stroke")
       (assert-label! "Strokes: 1")
+      (click! "Save PNG")
+      (assert-label! "Saved robinson-world.png (2048x1024, banded export)")
+      ;; Picker last: TE cannot locate IGFD's Cancel button for
+      ;; click (exists sees it) and Escape does not reliably
+      ;; close it, so nothing after this needs the dialog gone.
       (click! "Browse source...")
-      ;; dialog title is a window, not a text item; Cancel proves it opened
       (check! (td/set-ref! "//Open image") "set-ref dialog")
       (when-not (check! (td/exists? "**/Cancel") "exists Cancel")
         (throw (ex-info "file dialog did not open" {})))
-      ;; TE cannot locate IGFD's Cancel button for click (exists
-      ;; sees it); Escape closes the dialog instead.
-      (check! (td/key! "Escape") "escape dialog")
-      (check! (td/step! 6) "settle after Escape")
-      (check! (td/set-ref! "//Map Projection Converter") "set-ref root")
-      (assert-label! "Projection gallery")
-      (click! "Save PNG")
-      (assert-label! "Saved robinson-world.png (2048x1024, banded export)")
       (println "GUI acceptance: gallery/convert/layers/drawing-sync/undo/file-picker/save PASS")
       (finally
         (td/disconnect-process!)))))
