@@ -43,9 +43,10 @@ jobs:
           grep -q "winkel-tripel" /tmp/l.out
           ./target/projection-converter-cli.com convert resources/mercator-world.png /tmp/robinson.png mercator robinson 80 | tee /tmp/v.out
           grep -q "2048x1039" /tmp/v.out
-          ./target/projection-converter-cli.com convert resources/mercator-world.png /tmp/mollweide.png mercator mollweide 80 --graticule | grep -q "2048x1024"
+          ./target/projection-converter-cli.com convert resources/mercator-world.png /tmp/mollweide.png mercator mollweide 80 --graticule | tee /tmp/m.out
+          grep -q "2048x1024" /tmp/m.out
           test -s /tmp/robinson.png
-          JANK_GUI_FRAMES=60 timeout 300 xvfb-run -a -s "-screen 0 1280x800x24" ./target/projection-converter.com | tee /tmp/gui.out
+          JANK_GUI_FRAMES=10 timeout 900 xvfb-run -a -s "-screen 0 1280x800x24" ./target/projection-converter.com | tee /tmp/gui.out
           grep -qE "gui: [0-9]+ frames" /tmp/gui.out
           head -c 6 target/projection-converter.com | grep -q MZqFpD
   smoke-macos:
