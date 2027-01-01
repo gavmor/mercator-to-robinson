@@ -2055,16 +2055,29 @@
 (defn- boggs-raw-inverse [x y]
   (let [k 2.00276 w 1.11072
         ky (* k y)
+        ;; Bracketed Newton: derivative -> 0 near the poles
+        ;; (theta -> +/-pi/2), where plain Newton stalls and
+        ;; the 1e-6 delta tolerance left phi/lambda too coarse
+        ;; for the interrupted inverse to verify (coverage
+        ;; failure at (-100 -85)).
         theta (loop [theta (if (neg? y) (- (/ pi 4.0)) (/ pi 4.0))
-                     i 0]
+                     lo (- half-pi) hi half-pi i 0]
                 (let [phi (- ky (* sqrt2 (sin theta)))
-                      delta (/ (- (+ (sin (* 2.0 theta)) (* 2.0 theta))
-                                  (* pi (sin phi)))
-                               (+ (* 2.0 (cos (* 2.0 theta))) 2.0
-                                  (* pi (cos phi) sqrt2 (cos theta))))]
-                  (if (or (< (fabs delta) 1e-6) (>= i 25))
-                    (- theta delta)
-                    (recur (- theta delta) (inc i)))))
+                      r (- (+ (sin (* 2.0 theta)) (* 2.0 theta))
+                           (* pi (sin phi)))
+                      lo (if (neg? r) (max lo theta) lo)
+                      hi (if (pos? r) (min hi theta) hi)
+                      d (+ (* 2.0 (cos (* 2.0 theta))) 2.0
+                           (* pi (cos phi) sqrt2 (cos theta)))
+                      step (when (> (fabs d) 1e-12)
+                             (- theta (/ r d)))
+                      next-theta (if (and step (> step lo)
+                                          (< step hi))
+                                   step
+                                   (* 0.5 (+ lo hi)))]
+                  (if (or (< (- hi lo) 1e-13) (>= i 60))
+                    (* 0.5 (+ lo hi))
+                    (recur next-theta lo hi (inc i)))))
         phi (- ky (* sqrt2 (sin theta)))]
     [(/ (* x (+ (/ 1.0 (cos phi)) (/ w (cos theta)))) k) phi]))
 
