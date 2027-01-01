@@ -2088,8 +2088,13 @@
                                           (< step hi))
                                    step
                                    (* 0.5 (+ lo hi)))]
-                  (if (or (< (- hi lo) 1e-13) (>= i 60))
-                    (* 0.5 (+ lo hi))
+                  ;; Return the iterate, not the bracket
+                  ;; midpoint: approaching the root from one
+                  ;; side leaves lo at -pi/2, and the midpoint
+                  ;; is then ~6 degrees off in phi at the pole.
+                  (if (or (< (fabs r) 1e-13)
+                          (< (- hi lo) 1e-13) (>= i 60))
+                    theta
                     (recur next-theta lo hi (inc i)))))
         phi (- ky (* sqrt2 (sin theta)))]
     [(/ (* x (+ (/ 1.0 (cos phi)) (/ w (cos theta)))) k) phi]))
