@@ -2038,10 +2038,17 @@
                        ;; noise otherwise puts lambda a hair
                        ;; outside its lobe and verification fails.
                        ll (when p
-                            [(clamp (wrap-lam (+ (first p) centre))
-                                    (first (nth l 0))
-                                    (first (nth l 2)))
-                             phi])
+                            (let [lam0 (+ (first p) centre)
+                                  lam (cond
+                                        (< lam0 (- centre pi))
+                                        (+ lam0 (* 2.0 pi))
+                                        (> lam0 (+ centre pi))
+                                        (- lam0 (* 2.0 pi))
+                                        :else lam0)]
+                              [(clamp lam
+                                      (first (nth l 0))
+                                      (first (nth l 2)))
+                               phi]))
                        q (when ll (forward (first ll) phi))]
                    (if (and q
                             (< (fabs (- (first q) x)) 1e-6)
