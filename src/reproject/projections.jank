@@ -1456,8 +1456,11 @@
      face-index)))
 
 (defn- cahill-keyes-forward [lam phi]
+  ;; Clamp phi: Newton finite differences probe phi+h past the
+  ;; pole, where ck-raw is nil.
   (let [q ((:forward cahill-keyes-net)
-           (wrap-lam (+ lam (* 20.0 deg))) phi)]
+           (wrap-lam (+ lam (* 20.0 deg)))
+           (clamp phi (- half-pi) half-pi))]
     [(first q) (+ (second q) (/ (sqrt 3.0) 2.0))]))
 
 (def ^:private ck-seeds-cache (atom nil))
