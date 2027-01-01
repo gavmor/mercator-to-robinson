@@ -1055,33 +1055,62 @@
                                      true
                                      (recur (inc j))))))))))
                      (range (count faces)))]
-         (loop [cs (seq candidates)]
-           (when cs
-             (let [i (first cs)]
-           (let [t (nth inv-transforms i)
-                 p (if t
-                     (affine-apply t [x (- y)])
-                     [x (- y)])
-                 ll (unproject i (first p) (second p))]
-             (if (nil? ll)
-               (recur (next cs))
-               (let [lam (wrap-lam (first ll)) phi (second ll)]
-                 (cond
-                   (or (not (finite? lam)) (not (finite? phi))
-                       (> (fabs phi) (+ half-pi 1e-9)))
-                   (recur (next cs))
-                   (= i (face-index lam phi)) [lam phi]
-                   :else
-                   (let [q (forward lam phi)
-                         pv [(* (cos phi) (cos lam))
-                             (* (cos phi) (sin lam)) (sin phi)]]
-                     (if (or (< (+ (fabs (- (first q) x))
-                                   (fabs (- (second q) y)))
-                                1e-7)
-                             (every? #(>= (dot3 % pv) -1e-9)
-                                     (nth normals i)))
-                       [lam phi]
-                       (recur (next cs)))))))))))))}))
+         (let [try-faces
+               (fn try-faces [cs]
+                 (loop [cs (seq cs)]
+                   (when cs
+                     (let [i (first cs)
+                           t (nth inv-transforms i)
+                           p (if t
+                               (affine-apply t [x (- y)])
+                               [x (- y)])
+                           ll (unproject i (first p) (second p))]
+                       (if (nil? ll)
+                         (recur (next cs))
+                         (let [lam (wrap-lam (first ll))
+                               phi (second ll)]
+                           (cond
+                             (or (not (finite? lam))
+                                 (not (finite? phi))
+                                 (> (fabs phi) (+ half-pi 1e-9)))
+                             (recur (next cs))
+                             (= i (face-index lam phi)) [lam phi]
+                             :else
+                             (let [q (forward lam phi)
+                                   pv [(* (cos phi) (cos lam))
+                                       (* (cos phi) (sin lam))
+                                       (sin phi)]]
+                               (if (or (< (+ (fabs (- (first q) x))
+                                             (fabs (- (second q) y)))
+                                          1e-7)
+                                       (every? #(>= (dot3 % pv) -1e-9)
+                                               (nth normals i)))
+                                 [lam phi]
+                                 (recur (next cs)))))))))))]
+           (or (try-faces candidates)
+               ;; Fallback: a face whose densified polygon does
+               ;; not contain its own interior (Cahill-Keyes
+               ;; polar corner faces: edge samples cross the
+               ;; pole discontinuity) never becomes a candidate.
+               ;; Try the nearest faces by bbox centre; acceptance
+               ;; still requires forwarding back to the point, so
+               ;; outside-outline points stay nil.
+               (when (some (fn [bb]
+                             (and (<= (nth bb 0) x) (<= x (nth bb 1))
+                                  (<= (nth bb 2) y) (<= y (nth bb 3))))
+                           face-bboxes)
+                 (try-faces
+                  (take 6
+                        (sort-by
+                         (fn [i]
+                           (let [bb (nth face-bboxes i)
+                                 cx (* 0.5 (+ (nth bb 0) (nth bb 1)))
+                                 cy (* 0.5 (+ (nth bb 2) (nth bb 3)))]
+                             (+ (* (- cx x) (- cx x))
+                                (* (- cy y) (- cy y)))))
+                         (filter (fn [i]
+                                   (not (some #(= i %) candidates)))
+                                 (range (count faces)))))))))))}))
 
 (defn- gnomonic-face-project [centers]
   (fn [i lam phi]
