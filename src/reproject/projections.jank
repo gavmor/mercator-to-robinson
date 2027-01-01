@@ -1461,14 +1461,17 @@
     [(first q) (+ (second q) (/ (sqrt 3.0) 2.0))]))
 
 (def ^:private ck-inverse-seeds
-  ;; Octant-centre meridians at two latitudes, with their
-  ;; forward points precomputed for nearest-seed dispatch.
-  (mapv (fn [[lon lat]]
-          [[lon lat]
-           (cahill-keyes-forward (* lon deg) (* lat deg))])
-        (for [lon [-110.0 -20.0 70.0 160.0]
-              lat [-75.0 -35.0 35.0 75.0]]
-          [lon lat])))
+  ;; Octant-centre meridians at two latitudes, flat
+  ;; [lon lat sx sy] with forward points precomputed for
+  ;; nearest-seed dispatch.
+  (mapv (fn [seed]
+          (let [lon (nth seed 0) lat (nth seed 1)
+                q (cahill-keyes-forward (* lon deg) (* lat deg))]
+            [lon lat (first q) (second q)]))
+        [[-110.0 -75.0] [-110.0 -35.0] [-110.0 35.0] [-110.0 75.0]
+         [-20.0 -75.0] [-20.0 -35.0] [-20.0 35.0] [-20.0 75.0]
+         [70.0 -75.0] [70.0 -35.0] [70.0 35.0] [70.0 75.0]
+         [160.0 -75.0] [160.0 -35.0] [160.0 35.0] [160.0 75.0]]))
 
 (defn- cahill-keyes-inverse [x y]
   ;; Octant-seeded Newton on the forward, not the polyhedral
@@ -1479,18 +1482,22 @@
   ;; Newton. Pick the seed whose forward point is nearest,
   ;; Newton from there, accept only forward-back agreement
   ;; (outside the net stays nil).
-  (let [seed (reduce (fn [best candidate]
-                       (let [[_ [sx sy]] candidate
-                             [_ [bx by]] best
-                             d (+ (* (- sx x) (- sx x))
-                                  (* (- sy y) (- sy y)))
-                             bd (+ (* (- bx x) (- bx x))
-                                   (* (- by y) (- by y)))]
-                         (if (< d bd) candidate best)))
-                     ck-inverse-seeds)
-        [lon lat] (first seed)
+  (let [seed (loop [i 1 best (nth ck-inverse-seeds 0)]
+               (if (>= i (count ck-inverse-seeds))
+                 best
+                 (let [candidate (nth ck-inverse-seeds i)
+                       dx (- (nth candidate 2) x)
+                       dy (- (nth candidate 3) y)
+                       bx (- (nth best 2) x)
+                       by (- (nth best 3) y)]
+                   (recur (inc i)
+                          (if (< (+ (* dx dx) (* dy dy))
+                                 (+ (* bx bx) (* by by)))
+                            candidate
+                            best)))))
         ll (newton-inverse-seeded cahill-keyes-forward x y
-                                  (* lon deg) (* lat deg))
+                                  (* (nth seed 0) deg)
+                                  (* (nth seed 1) deg))
         q (when ll (cahill-keyes-forward (first ll) (second ll)))]
     (when (and q
                (< (+ (fabs (- (first q) x))
