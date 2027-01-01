@@ -872,6 +872,37 @@
                         (recur (first step) (second step) (inc i))
                         nil))))))))))))
 
+(defn- newton-inverse-seeds
+  "Try damped Newton from each [lon lat] degree seed in turn;
+   accept the first that forwards back to (x y). A single
+   centroid seed stalls at graticule kinks (Cahill-Keyes
+   octant-centre meridian returned nil at (-110 -15) even
+   though the point is inside the net)."
+  [fwd x y seeds]
+  (loop [ss (seq seeds)]
+    (when ss
+      (let [[lon lat] (first ss)
+            ll (newton-inverse-seeded fwd x y
+                                      (* lon deg) (* lat deg))
+            q (when ll (fwd (first ll) (second ll)))]
+        (if (and q (< (+ (fabs (- (first q) x))
+                         (fabs (- (second q) y)))
+                      1e-9))
+          ll
+          (recur (next ss)))))))
+
+(defn- face-seeds
+  "Newton seeds for a face: centroid, then vertices shrunk
+   halfway to the centroid (spherical blend)."
+  [face centre]
+  (let [cc (cartesian centre)]
+    (vec (cons centre
+               (map (fn [v]
+                      (let [b (blend3 (cartesian v) cc 0.5 0.5)
+                            n (sqrt (dot3 b b))]
+                        (spherical (mapv #(/ % n) b))))
+                    face)))))
+
 (defn- face-centroid [face]
   (let [s (reduce (fn [acc c] (mapv + acc (cartesian c)))
                   [0.0 0.0 0.0] face)
@@ -1384,12 +1415,16 @@
        (let [r (ck-raw lam phi)]
          [(first r) (- (second r))]))
      (fn [i x y]
-       (let [c (nth centers i)]
-         (newton-inverse-seeded
+       (let [c (nth centers i)
+             sign (if (neg? (second c)) -1.0 1.0)]
+         (newton-inverse-seeds
           (fn [lam phi]
             (let [r (ck-raw lam phi)]
               (when r [(first r) (- (second r))])))
-          x y (* (first c) deg) (* (second c) deg))))
+          x y
+          (concat [[(first c) (* sign 15.0)]
+                   [(first c) (* sign 45.0)]]
+                  (face-seeds (nth faces i) c)))))
      face-index)))
 
 (defn- cahill-keyes-forward [lam phi]
@@ -1505,10 +1540,10 @@
                         r (gray-fuller lam2 phi2)]
                     [(first r) (- (second r))]))
         unproject (fn [i x y]
-                    (let [c (nth cents i)]
-                      (newton-inverse-seeded
-                       (fn [lam phi] (project i lam phi))
-                       x y (* (first c) deg) (* (second c) deg))))]
+                    (newton-inverse-seeds
+                     (fn [lam phi] (project i lam phi))
+                     x y (face-seeds (nth faces i)
+                                     (nth cents i))))]
     (polyhedral-net faces parents project unproject face-index)))
 
 (def ^:private dymaxion-center

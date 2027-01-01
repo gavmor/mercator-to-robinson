@@ -53,6 +53,41 @@
    :dymaxion :nicolosi :van-der-grinten
    :healpix :boggs :sinu-mollweide]) ;; Peirce corners are the south pole: valid ;; Gall-Peters is cylindrical: corners are valid
 
+
+;; --- Property suite (adapted: no java.util.Random in jank, so
+;; a deterministic LCG; results combined with a monoid foldMap
+;; accumulator {:count :max-err :failures}) -------------------
+(defn- lcg-next [seed]
+  (mod (+ (* 1664525.0 seed) 1013904223.0) 4294967296.0))
+(defn- lcg-samples
+  "n deterministic [lon lat] degree samples, lat in [-88 88]."
+  [n seed]
+  (loop [i 0 seed seed acc []]
+    (if (< i n)
+      (let [s1 (lcg-next seed) s2 (lcg-next s1)]
+        (recur (inc i) s2
+               (conj acc [(- (* (/ s1 4294967296.0) 360.0) 180.0)
+                          (- (* (/ s2 4294967296.0) 176.0) 88.0)])))
+      acc)))
+(def ^:private prop-empty {:count 0 :max-err 0.0 :failures 0})
+(defn- prop-combine [a b]
+  {:count (+ (:count a) (:count b))
+   :max-err (max (:max-err a) (:max-err b))
+   :failures (+ (:failures a) (:failures b))})
+(defn- fold-map [f xs]
+  (reduce prop-combine prop-empty (map f xs)))
+(defn- roundtrip-prop [p [lon lat]]
+  (let [lam (* lon proj/deg) phi (* lat proj/deg)
+        xy (proj/forward p lam phi)
+        ll (when xy (proj/inverse p (first xy) (second xy)))]
+    (if ll
+      (let [dlam (fabs (- (first ll) lam))
+            dlam (min dlam (fabs (- dlam (* 2.0 proj/pi))))]
+        {:count 1
+         :max-err (max dlam (fabs (- (second ll) phi)))
+         :failures 0})
+      {:count 1 :max-err 1e9 :failures 1})))
+
 (defn -main [& _]
   ;; Ghosting: full-frame grid, all projections
   (doseq [p proj/registry] (ghost-grid-check p))
@@ -153,6 +188,69 @@
                             (and (< dlam 1e-6)
                                  (near? (second ll) phi
                                         1e-6)))))))))))
+  ;; Property: LCG round-trip, foldMap monoid, per-octant grain
+  ;; for Cahill-Keyes (each octant must be sampled and clean --
+  ;; the missing-faces bug was octant-local), whole-sphere for
+  ;; the interrupted pair.
+  (let [samples (lcg-samples 512 123456789.0)
+        ck (proj/by-id :cahill-keyes)]
+    (doseq [octant (range 4)]
+      (let [in-octant (filter
+                       (fn [[lon _]]
+                         (= octant
+                            (long (/ (+ lon 180.0) 90.0))))
+                       samples)
+            result (fold-map (fn [s] (roundtrip-prop ck s))
+                             in-octant)]
+        (check (str "cahill-keyes octant " octant " property "
+                    result)
+               (and (pos? (:count result))
+                    (zero? (:failures result))
+                    (< (:max-err result) 1e-6)))))
+    (doseq [id [:sinu-mollweide :boggs]]
+      (let [result (fold-map
+                    (fn [s]
+                      (roundtrip-prop (proj/by-id id) s))
+                    samples)]
+        (check (str id " round-trip property " result)
+               (and (= 512 (:count result))
+                    (zero? (:failures result))
+                    (< (:max-err result) 1e-6))))))
+  ;; Property: Cahill-Keyes half-octant symmetry. Reflection
+  ;; about an octant centre meridian mirrors x about the
+  ;; octant's centre line and preserves y (d3 oracle-verified).
+  (doseq [[centre xc] [[-20.0 0.0] [70.0 1.0] [160.0 0.0]
+                       [-110.0 -1.0]]
+          d [3.0 17.0 41.0]
+          lat [-60.0 -25.0 0.0 35.0 70.0]]
+    (let [wrap (fn [lon]
+                 (cond (> lon 180.0) (- lon 360.0)
+                       (< lon -180.0) (+ lon 360.0)
+                       :else lon))
+          p (proj/by-id :cahill-keyes)
+          a (proj/forward p (* (wrap (+ centre d)) proj/deg)
+                          (* lat proj/deg))
+          b (proj/forward p (* (wrap (- centre d)) proj/deg)
+                          (* lat proj/deg))]
+      (check (str "cahill-keyes symmetry " centre " " d " " lat)
+             (and (near? (+ (first a) (first b)) (* 2.0 xc) 1e-9)
+                  (near? (second a) (second b) 1e-9)))))
+  ;; Oracle: Cahill-Keyes forward vs d3-geo-polygon
+  ;; geoCahillKeyes (rotate [20 0], scale 1/10000, y flipped
+  ;; about the frame centre 0.0097767940), captured 2027-01-01.
+  (doseq [[lon lat rx ry]
+          [[30.0 20.0 0.6404726200 0.1501475323]
+           [0.0 0.0 0.2584118460 0.1394809857]
+           [-20.0 45.0 0.5093062885 0.5827232573]
+           [70.0 -30.0 1.3658563382 -0.4999023899]
+           [150.0 60.0 1.3221544911 0.6261902713]
+           [-150.0 -60.0 -1.7801487651 -0.5317578405]
+           [100.0 10.0 1.3119261350 0.0090153912]
+           [-80.0 -45.0 -0.3562000609 -0.4415227016]]]
+    (let [[x y] (proj/forward (proj/by-id :cahill-keyes)
+                              (* lon proj/deg) (* lat proj/deg))]
+      (check (str "cahill-keyes d3 oracle " lon "," lat)
+             (and (near? x rx 1e-8) (near? y ry 1e-8)))))
   ;; Authalic latitude: known WGS84 value + round-trip
   (check "authalic 45deg"
          (near? (/ (proj/authalic-latitude (* 45.0 proj/deg)) proj/deg)
