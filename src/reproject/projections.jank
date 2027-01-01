@@ -838,8 +838,8 @@
               rx (- fx x) ry (- fy y)
               err (+ (fabs rx) (fabs ry))]
           (cond
-            (< err 1e-13) [(wrap-lam lam) phi]
-            (>= i 80) (when (< err 1e-10) [(wrap-lam lam) phi])
+            (< err 1e-11) [(wrap-lam lam) phi]
+            (>= i 40) (when (< err 1e-9) [(wrap-lam lam) phi])
             :else
             (let [h 1e-6
                   fa (fwd (+ lam h) phi)
@@ -925,15 +925,56 @@
                               nn)))
                         (range n))))
               faces)
+        ;; Densified face outlines: straight chords between the
+        ;; projected vertices do not contain the face interior
+        ;; when edges project as curves (Cahill-Keyes graticule
+        ;; bends; its rightmost faces were excluded wholesale,
+        ;; leaving large white regions inside the net). Sample
+        ;; each spherical edge (slerp) so the polygon follows
+        ;; the projected edge.
         face-polys
         (mapv (fn [i]
-                (mapv (fn [[lon lat]]
-                        (let [q (affine-apply
-                                 (nth transforms i)
-                                 (project i (* lon deg) (* lat deg)))]
-                          [(first q) (- (second q))]))
-                      (nth faces i)))
+                (let [face (nth faces i)
+                      n (count face)]
+                  (vec
+                   (mapcat
+                    (fn [j]
+                      (let [a (cartesian (nth face j))
+                            b (cartesian (nth face (mod (inc j) n)))]
+                        (keep
+                         (fn [k]
+                           (let [t (/ k 8.0)
+                                 v (mapv (fn [av bv]
+                                           (+ (* (- 1.0 t) av)
+                                              (* t bv)))
+                                         a b)
+                                 vn (sqrt (dot3 v v))]
+                             (when (pos? vn)
+                               (let [[lon lat]
+                                     (spherical
+                                      (mapv #(/ % vn) v))
+                                     q (project i (* lon deg)
+                                                (* lat deg))]
+                                 (when q
+                                   (let [q (affine-apply
+                                            (nth transforms i) q)]
+                                     [(first q)
+                                      (- (second q))]))))))
+                         (range 8))))
+                    (range n)))))
               (range (count faces)))
+        ;; Bounding boxes (expanded by the near-edge tolerance)
+        ;; reject most faces before the polygon test, and affine
+        ;; inverses are precomputed once, not per point.
+        face-bboxes
+        (mapv (fn [poly]
+                [(- (apply min (map first poly)) 0.03)
+                 (+ (apply max (map first poly)) 0.03)
+                 (- (apply min (map second poly)) 0.03)
+                 (+ (apply max (map second poly)) 0.03)])
+              face-polys)
+        inv-transforms (mapv (fn [t] (when t (affine-inverse t)))
+                             transforms)
         forward (fn [lam phi]
                   (let [i (face-index lam phi)
                         q (affine-apply (nth transforms i)
@@ -948,8 +989,11 @@
        (let [candidates
              (filter (fn [i]
                        (let [poly (nth face-polys i)
-                             n (count poly)]
-                         (or (loop [j 0 inside false]
+                             n (count poly)
+                             bb (nth face-bboxes i)]
+                         (and (<= (nth bb 0) x) (<= x (nth bb 1))
+                              (<= (nth bb 2) y) (<= y (nth bb 3))
+                              (or (loop [j 0 inside false]
                                (if (< j n)
                                  (let [[x1 y1] (nth poly j)
                                        [x2 y2] (nth poly (mod (inc j) n))]
@@ -978,14 +1022,14 @@
                                        py (- y (+ y1 (* t dy)))]
                                    (if (< (+ (* px px) (* py py)) 0.0009)
                                      true
-                                     (recur (inc j)))))))))
+                                     (recur (inc j))))))))))
                      (range (count faces)))]
          (loop [cs (seq candidates)]
            (when cs
              (let [i (first cs)]
-           (let [t (nth transforms i)
+           (let [t (nth inv-transforms i)
                  p (if t
-                     (affine-apply (affine-inverse t) [x (- y)])
+                     (affine-apply t [x (- y)])
                      [x (- y)])
                  ll (unproject i (first p) (second p))]
              (if (nil? ll)
@@ -1074,10 +1118,11 @@
 ;; centred vertically by sqrt(3)/2. (Wikipedia's table has no
 ;; separate "Cahill 1975" projection; this is it.)
 
-(defn- ck-raw
-  "Cahill-Keyes half-octant graticule, mg = 1. [lam phi] -> [x y]
-   in Keyes's M coordinates (screen orientation as d3)."
-  [lam phi]
+;; The half-octant graticule constants (Keyes's construction
+;; points, joints, circle) are computed once at load; ck-raw
+;; previously rebuilt them on every call, and the Newton inverse
+;; calls ck-raw dozens of times per point.
+(def ^:private ck-mp2xy
   (let [mg 1.0
         k (sqrt 3.0) sin60 (/ k 2.0)
         length-ma (* 940.0 (/ mg 10000.0))
@@ -1244,6 +1289,15 @@
                           (+ l15 (* (- p 15.0)
                                     (/ (- (+ lt lm lf) l15) 58.0))))]
                   (segment l))))))]
+    mp2xy))
+
+(defn- ck-raw
+  "Cahill-Keyes half-octant graticule, mg = 1. [lam phi] -> [x y]
+   in Keyes's M coordinates (screen orientation as d3)."
+  [lam phi]
+  (let [mg 1.0
+        sin60 (/ (sqrt 3.0) 2.0)
+        mp2xy ck-mp2xy]
     (if (or (> (fabs lam) pi) (> (fabs phi) half-pi))
       nil
       (let [lon (/ lam deg) lat (/ phi deg)
@@ -1865,19 +1919,6 @@
                                     lobe))
                             hemi))
                     lobes-deg)
-        bounds (mapv (fn [hemi]
-                       (mapv (fn [l]
-                               (let [x0 (first (raw (first (nth l 0))
-                                                    (second (nth l 0))))
-                                     x1 (first (raw (first (nth l 2))
-                                                    (second (nth l 2))))
-                                     y0 (second (raw (first (nth l 1))
-                                                     (second (nth l 0))))
-                                     y1 (second (raw (first (nth l 1))
-                                                     (second (nth l 1))))]
-                                 [[x0 (min y0 y1)] [x1 (max y0 y1)]]))
-                             hemi))
-                     lobes)
         forward (fn [lam phi]
                   (let [sign (if (neg? phi) -1.0 1.0)
                         lobe (nth lobes (if (neg? phi) 1 0))
@@ -1898,28 +1939,43 @@
                                        phi)))]
                     [(+ (first p) offset) (second p)]))]
     {:forward forward
+     ;; Analytic inverse: raw y depends only on phi (true for the
+     ;; Boggs and Sinu-Mollweide raws), so phi comes from y first,
+     ;; then the latitude-dependent lobe offset is known exactly
+     ;; and raw-inverse recovers lambda. Try each lobe of the
+     ;; hemisphere (2-3) and accept only a candidate that forwards
+     ;; back to the point: empty corners between lobes stay nil.
+     ;; (The previous offset-at-equator guess never verified for
+     ;; Sinu-Mollweide, which forced a damped-Newton inverse over
+     ;; the whole interrupted forward -- orders of magnitude
+     ;; slower per pixel.)
      :inverse
      (fn [x y]
-       (let [bound (nth bounds (if (neg? y) 1 0))
-             lobe (nth lobes (if (neg? y) 1 0))]
-         (loop [i 0]
-           (when (< i (count bound))
-             (let [b (nth bound i)]
-               (if (and (<= (first (nth b 0)) x) (< x (first (nth b 1)))
-                        (<= (second (nth b 0)) y)
-                        (< y (second (nth b 1))))
-                 (let [centre (first (nth (nth lobe i) 1))
-                       p (raw-inverse
-                          (- x (first (raw centre 0.0))) y)]
-                   (let [ll (when p
-                              [(+ (first p) centre) (second p)])
-                         q (when ll
-                             (forward (first ll) (second ll)))]
-                     (if (and q (< (fabs (- (first q) x)) 1e-6)
-                              (< (fabs (- (second q) y)) 1e-6))
-                       ll
-                       (recur (inc i)))))
-                 (recur (inc i))))))))}))
+       (let [p0 (raw-inverse 0.0 y)]
+         (when p0
+           (let [phi (second p0)
+                 sign (if (neg? phi) -1.0 1.0)
+                 lobe (nth lobes (if (neg? phi) 1 0))]
+             (loop [i 0]
+               (when (< i (count lobe))
+                 (let [l (nth lobe i)
+                       centre (first (nth l 1))
+                       offset (first
+                               (raw centre
+                                    (if (> (* sign phi)
+                                           (* sign (second (nth l 0))))
+                                      (second (nth l 0))
+                                      phi)))
+                       p (raw-inverse (- x offset) y)
+                       ll (when p [(+ (first p) centre) phi])
+                       q (when ll (forward (first ll) phi))]
+                   (if (and q
+                            (<= (first (nth l 0)) (+ (first ll) 1e-9))
+                            (<= (- (first ll) 1e-9) (first (nth l 2)))
+                            (< (fabs (- (first q) x)) 1e-6)
+                            (< (fabs (- (second q) y)) 1e-6))
+                     ll
+                     (recur (inc i))))))))))}))
 
 (defn- boggs-raw [lam phi]
   (let [theta (bracketed-newton
@@ -1987,22 +2043,16 @@
                  [[77.0 -10.0] [103.0 -90.0] [180.0 -10.0]]]]))
 
 ;; Sinu-Mollweide (Philbrick 1953), interrupted, in d3's oblique
-;; presentation rotate [-20 -55]. Inverse is damped Newton on the
-;; interrupted forward (d3 uses solve2d here for the same reason:
-;; lobe offsets are latitude-dependent).
+;; presentation rotate [-20 -55]. Inverse is analytic: the
+;; interrupted inverse recovers phi from y, applies the exact
+;; latitude-dependent lobe offset, then un-rotates. (d3 uses
+;; solve2d here; that Newton-over-forward was the slow path.)
 (defn- sinu-mollweide-forward [lam phi]
   (let [[lam2 phi2] (rotate-lonlat lam phi -20.0 -55.0 0.0)]
     ((:forward sinu-mollweide-interrupted) lam2 phi2)))
 
 (defn- sinu-mollweide-inverse [x y]
-  (let [seed (sinu-mollweide-raw-inverse x y)
-        ll (or (when seed
-                 (newton-inverse-seeded
-                  (:forward sinu-mollweide-interrupted)
-                  x y (first seed) (second seed)))
-               (newton-inverse-seeded
-                (:forward sinu-mollweide-interrupted)
-                x y (clamp x (- pi) pi) (clamp y (- half-pi) half-pi)))]
+  (let [ll ((:inverse sinu-mollweide-interrupted) x y)]
     (when ll
       (rotate-lonlat-inv (first ll) (second ll) -20.0 -55.0 0.0))))
 

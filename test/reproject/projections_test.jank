@@ -127,6 +127,32 @@
   (check "waterman empty corner nil"
          (nil? (proj/inverse (proj/by-id :waterman-butterfly)
                              -3.9 2.1)))
+  ;; Coverage: dense forward->inverse round-trip over the whole
+  ;; sphere for the polyhedral/interrupted projections. The
+  ;; ghost grid only proves inverses don't fold; it cannot see
+  ;; a face whose inverse returns nil everywhere (Cahill-Keyes
+  ;; lost its two right-hand faces that way: large white
+  ;; regions inside the net, tests green). Every forward point
+  ;; must invert back to itself.
+  (doseq [id [:cahill-keyes :sinu-mollweide :boggs
+              :waterman-butterfly :cahill-butterfly :dymaxion]]
+    (let [p (proj/by-id id)]
+      (doseq [lon (range -180.0 180.0 5.0)
+              lat (range -85.0 86.0 5.0)]
+        (let [lam (* lon proj/deg) phi (* lat proj/deg)
+              xy (proj/forward p lam phi)]
+          (when xy
+            (let [ll (proj/inverse p (first xy) (second xy))]
+              (check (str id " coverage " lon "," lat
+                          " -> " xy " -> " ll)
+                     (and ll
+                          (let [dlam (fabs (- (first ll) lam))
+                                dlam (min dlam
+                                          (fabs (- dlam
+                                                   (* 2.0 proj/pi))))]
+                            (and (< dlam 1e-6)
+                                 (near? (second ll) phi
+                                        1e-6)))))))))))
   ;; Authalic latitude: known WGS84 value + round-trip
   (check "authalic 45deg"
          (near? (/ (proj/authalic-latitude (* 45.0 proj/deg)) proj/deg)
