@@ -1095,10 +1095,7 @@
                ;; Try the nearest faces by bbox centre; acceptance
                ;; still requires forwarding back to the point, so
                ;; outside-outline points stay nil.
-               (when (some (fn [bb]
-                             (and (<= (nth bb 0) x) (<= x (nth bb 1))
-                                  (<= (nth bb 2) y) (<= y (nth bb 3))))
-                           face-bboxes)
+               (when (seq candidates)
                  (try-faces
                   (take 6
                         (sort-by
@@ -1463,10 +1460,44 @@
            (wrap-lam (+ lam (* 20.0 deg))) phi)]
     [(first q) (+ (second q) (/ (sqrt 3.0) 2.0))]))
 
+(def ^:private ck-inverse-seeds
+  ;; Octant-centre meridians at two latitudes, with their
+  ;; forward points precomputed for nearest-seed dispatch.
+  (mapv (fn [[lon lat]]
+          [[lon lat]
+           (cahill-keyes-forward (* lon deg) (* lat deg))])
+        (for [lon [-110.0 -20.0 70.0 160.0]
+              lat [-75.0 -35.0 35.0 75.0]]
+          [lon lat])))
+
 (defn- cahill-keyes-inverse [x y]
-  (let [ll ((:inverse cahill-keyes-net) x (- y (/ (sqrt 3.0) 2.0)))]
-    (when ll
-      [(wrap-lam (- (first ll) (* 20.0 deg))) (second ll)])))
+  ;; Octant-seeded Newton on the forward, not the polyhedral
+  ;; candidate machinery: ck-raw already encodes the M
+  ;; arrangement, face polygons near the polar corners do not
+  ;; contain their interiors, and nearest-face fallback made
+  ;; every outside-outline point try six faces of multi-seed
+  ;; Newton. Pick the seed whose forward point is nearest,
+  ;; Newton from there, accept only forward-back agreement
+  ;; (outside the net stays nil).
+  (let [seed (reduce (fn [best candidate]
+                       (let [[_ [sx sy]] candidate
+                             [_ [bx by]] best
+                             d (+ (* (- sx x) (- sx x))
+                                  (* (- sy y) (- sy y)))
+                             bd (+ (* (- bx x) (- bx x))
+                                   (* (- by y) (- by y)))]
+                         (if (< d bd) candidate best)))
+                     ck-inverse-seeds)
+        [lon lat] (first seed)
+        ll (newton-inverse-seeded cahill-keyes-forward x y
+                                  (* lon deg) (* lat deg))
+        q (when ll (cahill-keyes-forward (first ll) (second ll)))]
+    (when (and q
+               (< (+ (fabs (- (first q) x))
+                     (fabs (- (second q) y)))
+                  1e-9)
+               (<= (fabs (second ll)) (+ half-pi 1e-9)))
+      [(wrap-lam (first ll)) (second ll)])))
 
 ;; Dymaxion (Fuller 1943/1954 AirOcean): icosahedral net with
 ;; Gray-Fuller face projection (d3 geoAirocean, ISC; Gray 1995
