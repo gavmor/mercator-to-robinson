@@ -1460,18 +1460,29 @@
            (wrap-lam (+ lam (* 20.0 deg))) phi)]
     [(first q) (+ (second q) (/ (sqrt 3.0) 2.0))]))
 
-(def ^:private ck-inverse-seeds
+(def ^:private ck-seeds-cache (atom nil))
+
+(defn- ck-inverse-seeds []
   ;; Octant-centre meridians at two latitudes, flat
-  ;; [lon lat sx sy] with forward points precomputed for
-  ;; nearest-seed dispatch.
-  (mapv (fn [seed]
-          (let [lon (nth seed 0) lat (nth seed 1)
-                q (cahill-keyes-forward (* lon deg) (* lat deg))]
-            [lon lat (first q) (second q)]))
-        [[-110.0 -75.0] [-110.0 -35.0] [-110.0 35.0] [-110.0 75.0]
-         [-20.0 -75.0] [-20.0 -35.0] [-20.0 35.0] [-20.0 75.0]
-         [70.0 -75.0] [70.0 -35.0] [70.0 35.0] [70.0 75.0]
-         [160.0 -75.0] [160.0 -35.0] [160.0 35.0] [160.0 75.0]]))
+  ;; [lon lat sx sy] with forward points for nearest-seed
+  ;; dispatch. Computed lazily: a top-level def calling the
+  ;; forward at load time produced nil seeds in the AOT build.
+  (or @ck-seeds-cache
+      (let [seeds (mapv (fn [seed]
+                          (let [lon (nth seed 0) lat (nth seed 1)
+                                q (cahill-keyes-forward
+                                   (* lon deg) (* lat deg))]
+                            [lon lat (first q) (second q)]))
+                        [[-110.0 -75.0] [-110.0 -35.0]
+                         [-110.0 35.0] [-110.0 75.0]
+                         [-20.0 -75.0] [-20.0 -35.0]
+                         [-20.0 35.0] [-20.0 75.0]
+                         [70.0 -75.0] [70.0 -35.0]
+                         [70.0 35.0] [70.0 75.0]
+                         [160.0 -75.0] [160.0 -35.0]
+                         [160.0 35.0] [160.0 75.0]])]
+        (reset! ck-seeds-cache seeds)
+        seeds)))
 
 (defn- cahill-keyes-inverse [x y]
   ;; Octant-seeded Newton on the forward, not the polyhedral
@@ -1482,10 +1493,10 @@
   ;; Newton. Pick the seed whose forward point is nearest,
   ;; Newton from there, accept only forward-back agreement
   ;; (outside the net stays nil).
-  (let [seed (loop [i 1 best (nth ck-inverse-seeds 0)]
-               (if (>= i (count ck-inverse-seeds))
+  (let [seed (loop [i 1 best (nth (ck-inverse-seeds) 0)]
+               (if (>= i (count (ck-inverse-seeds)))
                  best
-                 (let [candidate (nth ck-inverse-seeds i)
+                 (let [candidate (nth (ck-inverse-seeds) i)
                        dx (- (nth candidate 2) x)
                        dy (- (nth candidate 3) y)
                        bx (- (nth best 2) x)
