@@ -2033,11 +2033,17 @@
                                       (second (nth l 0))
                                       phi)))
                        p (raw-inverse (- x offset) y)
-                       ll (when p [(+ (first p) centre) phi])
+                       ;; Wrap + clamp into the lobe: at the
+                       ;; antimeridian boundary (-180) numeric
+                       ;; noise otherwise puts lambda a hair
+                       ;; outside its lobe and verification fails.
+                       ll (when p
+                            [(clamp (wrap-lam (+ (first p) centre))
+                                    (first (nth l 0))
+                                    (first (nth l 2)))
+                             phi])
                        q (when ll (forward (first ll) phi))]
                    (if (and q
-                            (<= (first (nth l 0)) (+ (first ll) 1e-9))
-                            (<= (- (first ll) 1e-9) (first (nth l 2)))
                             (< (fabs (- (first q) x)) 1e-6)
                             (< (fabs (- (second q) y)) 1e-6))
                      ll
