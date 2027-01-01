@@ -1423,8 +1423,10 @@
               (when r [(first r) (- (second r))])))
           x y
           (concat [[(first c) (* sign 15.0)]
-                   [(first c) (* sign 45.0)]]
-                  (face-seeds (nth faces i) c)))))
+                   [(first c) (* sign 45.0)]
+                   [(first c) (* sign 75.0)]]
+                  (face-seeds (nth faces i) c)
+                  (nth faces i)))))
      face-index)))
 
 (defn- cahill-keyes-forward [lam phi]
