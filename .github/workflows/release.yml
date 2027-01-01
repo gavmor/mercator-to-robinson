@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    uses: gavmor/cljn-cosmo/.github/workflows/build-app.yml@v0.5.9
+    uses: gavmor/cljn-cosmo/.github/workflows/build-app.yml@v0.6.0
     with:
       artifact-name: projection-ape
       # Full checks (incl. warp-checks) run once here; smoke jobs
@@ -104,7 +104,7 @@ jobs:
           tag="main-${GITHUB_SHA::7}"
           cd target
           cp ../resources/mercator-world.png . && sha256sum projection-converter.com projection-converter-cli.com mercator-world.png > SHA256SUMS
-          notes="APE binaries from ${GITHUB_SHA} (green main), built by cljn-cosmo kit 0.5.9 from app.edn. Sample map: public domain (NASA Blue Marble via Wikimedia Commons)."
+          notes="APE binaries from ${GITHUB_SHA} (green main), built by cljn-cosmo kit 0.6.0 from app.edn. Sample map: public domain (NASA Blue Marble via Wikimedia Commons)."
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" projection-converter.com projection-converter-cli.com mercator-world.png SHA256SUMS --clobber
           else
