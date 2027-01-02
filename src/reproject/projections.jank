@@ -1499,22 +1499,21 @@
     (loop [dx -1 best nil best-d 1e9]
       (if (> dx 1)
         best
-        (let [row (loop [dy -1 best best best-d best-d]
+        (let [row (loop [dy -1 b1 best d1 best-d]
                     (if (> dy 1)
-                      [best best-d]
+                      [b1 d1]
                       (let [seeds (get lut [(+ bx dx) (+ by dy)] [])
-                            cell (loop [i 0 best best best-d best-d]
+                            cell (loop [i 0 b2 b1 d2 d1]
                                    (if (>= i (count seeds))
-                                     [best best-d]
+                                     [b2 d2]
                                      (let [seed (nth seeds i)
                                            ddx (- (nth seed 2) x)
                                            ddy (- (nth seed 3) y)
                                            d (+ (* ddx ddx)
                                                 (* ddy ddy))]
                                        (recur (inc i)
-                                              (if (< d best-d)
-                                                seed best)
-                                              (min d best-d)))))]
+                                              (if (< d d2) seed b2)
+                                              (min d d2)))))]
                         (recur (inc dy)
                                (nth cell 0) (nth cell 1)))))]
           (recur (inc dx) (nth row 0) (nth row 1)))))))
