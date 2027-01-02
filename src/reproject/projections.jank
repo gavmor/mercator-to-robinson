@@ -1499,24 +1499,25 @@
     (loop [dx -1 best nil best-d 1e9]
       (if (> dx 1)
         best
-        (let [[best best-d]
-              (loop [dy -1 best best best-d best-d]
-                (if (> dy 1)
-                  [best best-d]
-                  (let [seeds (get lut [(+ bx dx) (+ by dy)] [])
-                        [best best-d]
-                        (loop [i 0 best best best-d best-d]
-                          (if (>= i (count seeds))
-                            [best best-d]
-                            (let [seed (nth seeds i)
-                                  ddx (- (nth seed 2) x)
-                                  ddy (- (nth seed 3) y)
-                                  d (+ (* ddx ddx) (* ddy ddy))]
-                              (recur (inc i)
-                                     (if (< d best-d) seed best)
-                                     (min d best-d)))))]
-                    (recur (inc dy) best best-d))))]
-          (recur (inc dx) best best-d))))))
+        (let [row (loop [dy -1 best best best-d best-d]
+                    (if (> dy 1)
+                      [best best-d]
+                      (let [seeds (get lut [(+ bx dx) (+ by dy)] [])
+                            cell (loop [i 0 best best best-d best-d]
+                                   (if (>= i (count seeds))
+                                     [best best-d]
+                                     (let [seed (nth seeds i)
+                                           ddx (- (nth seed 2) x)
+                                           ddy (- (nth seed 3) y)
+                                           d (+ (* ddx ddx)
+                                                (* ddy ddy))]
+                                       (recur (inc i)
+                                              (if (< d best-d)
+                                                seed best)
+                                              (min d best-d)))))]
+                        (recur (inc dy)
+                               (nth cell 0) (nth cell 1)))))]
+          (recur (inc dx) (nth row 0) (nth row 1)))))))
 
 (defn- ck-try-seed [x y lon lat]
   (let [ll (newton-inverse-seeded-cap cahill-keyes-forward x y
