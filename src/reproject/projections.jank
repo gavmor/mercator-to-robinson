@@ -1492,31 +1492,22 @@
         (reset! ck-lut-cache @buckets)
         @buckets)))
 
-(defn- ck-lut-seed [x y]
+(defn- ck-lut-seeds [x y]
+  ;; Seeds in neighbouring buckets, nearest first.
   (let [lut (ck-lut)
         bx (long (floor (/ x 0.05)))
-        by (long (floor (/ y 0.05)))]
-    (loop [dx -1 best nil best-d 1e9]
-      (if (> dx 1)
-        best
-        (let [row (loop [dy -1 b1 best d1 best-d]
-                    (if (> dy 1)
-                      [b1 d1]
-                      (let [seeds (get lut [(+ bx dx) (+ by dy)] [])
-                            cell (loop [i 0 b2 b1 d2 d1]
-                                   (if (>= i (count seeds))
-                                     [b2 d2]
-                                     (let [seed (nth seeds i)
-                                           ddx (- (nth seed 2) x)
-                                           ddy (- (nth seed 3) y)
-                                           d (+ (* ddx ddx)
-                                                (* ddy ddy))]
-                                       (recur (inc i)
-                                              (if (< d d2) seed b2)
-                                              (min d d2)))))]
-                        (recur (inc dy)
-                               (nth cell 0) (nth cell 1)))))]
-          (recur (inc dx) (nth row 0) (nth row 1)))))))
+        by (long (floor (/ y 0.05)))
+        nearby (vec (mapcat (fn [dx]
+                              (mapcat (fn [dy]
+                                        (get lut [(+ bx dx) (+ by dy)]
+                                             []))
+                                      [-1 0 1]))
+                            [-1 0 1]))]
+    (sort-by (fn [seed]
+               (let [ddx (- (nth seed 2) x)
+                     ddy (- (nth seed 3) y)]
+                 (+ (* ddx ddx) (* ddy ddy))))
+             nearby)))
 
 (defn- ck-try-seed [x y lon lat]
   (let [ll (newton-inverse-seeded-cap cahill-keyes-forward x y
@@ -1535,18 +1526,20 @@
   ;; arrangement, face polygons near the polar corners do not
   ;; contain their interiors, and nearest-face fallback made
   ;; every outside-outline point try six faces of multi-seed
-  ;; Newton. Nearest LUT seed (within ~3.5 degrees) polishes
-  ;; in a few iterations; far-outside points have no seed in
-  ;; neighbouring buckets and stay nil.
-  (let [seed (ck-lut-seed x y)]
-    (when seed
-      (let [dx (- (nth seed 2) x)
-            dy (- (nth seed 3) y)]
+  ;; Newton. Nearest LUT seeds polish on the true forward;
+  ;; far-outside points have no seed in neighbouring buckets
+  ;; and stay nil.
+  (let [seeds (ck-lut-seeds x y)]
+    (when (seq seeds)
+      (let [nearest (nth seeds 0)
+            dx (- (nth nearest 2) x)
+            dy (- (nth nearest 3) y)]
         (when (< (+ (* dx dx) (* dy dy)) 0.04)
-          (or (ck-try-seed x y (nth seed 0) (nth seed 1))
-              (ck-try-seed x y
-                           (clamp (* x 75.0) -180.0 180.0)
-                           (clamp (* y 85.0) -85.0 85.0))))))))
+          (loop [i 0]
+            (when (< i (min 4 (count seeds)))
+              (let [seed (nth seeds i)]
+                (or (ck-try-seed x y (nth seed 0) (nth seed 1))
+                    (recur (inc i)))))))))))
 
 ;; Dymaxion (Fuller 1943/1954 AirOcean): icosahedral net with
 ;; Gray-Fuller face projection (d3 geoAirocean, ISC; Gray 1995
