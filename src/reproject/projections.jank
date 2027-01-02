@@ -1501,7 +1501,7 @@
   ;; arrangement, face polygons near the polar corners do not
   ;; contain their interiors, and nearest-face fallback made
   ;; every outside-outline point try six faces of multi-seed
-  ;; Newton. Try the four nearest seeds by forward distance
+  ;; Newton. Try the eight nearest seeds by forward distance
   ;; (a single seed stalls at graticule kinks), accept only
   ;; forward-back agreement (outside the net stays nil).
   (let [ordered (sort-by (fn [seed]
@@ -1510,7 +1510,7 @@
                              (+ (* dx dx) (* dy dy))))
                          (ck-inverse-seeds))]
     (loop [i 0]
-      (when (< i 4)
+      (when (< i 8)
         (let [seed (nth ordered i)
               ll (newton-inverse-seeded
                   cahill-keyes-forward x y
