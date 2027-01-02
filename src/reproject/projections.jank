@@ -2301,6 +2301,48 @@
   (vec (concat cylindrical pseudocylindrical pseudoazimuthal
                azimuthal conic polyhedral)))
 
+(defn build-quad-mesh
+  "Quad mesh over a node grid (rows of [u v lam phi valid?]):
+   barrier cells where bilinear interpolation would smear
+   (mixed validity, UV seam jump >0.5, lambda wrap >pi),
+   packed CSR {:row-ptr :col-idx :cells [[gx gy] ...]}.
+   Built with a transducer pipeline: map rows to cells, cat
+   flattens, filter keeps barriers. Routing first: callers
+   exact-render barrier cells, warp the rest."
+  [rows]
+  (let [cell (fn [gy gx]
+               (let [a (nth (nth rows gy) gx)
+                     b (nth (nth rows gy) (inc gx))
+                     c (nth (nth rows (inc gy)) gx)
+                     d (nth (nth rows (inc gy)) (inc gx))
+                     nodes [a b c d]
+                     valid (every? (fn [n] (nth n 4)) nodes)
+                     span (fn [i]
+                            (- (apply max (map (fn [n] (nth n i)) nodes))
+                               (apply min (map (fn [n] (nth n i)) nodes))))]
+                 (when (or (not valid)
+                           (> (span 0) 0.5)
+                           (> (span 1) 0.5)
+                           (> (span 2) pi))
+                   [gx gy])))
+        row-cells (fn [gy]
+                    (map (fn [gx] (cell gy gx))
+                         (range (dec (count (nth rows gy))))))
+        cells (transduce (comp (map row-cells) cat
+                               (filter identity))
+                         conj []
+                         (range (dec (count rows))))
+        row-ptr (vec (reductions
+                      + 0
+                      (map (fn [gy]
+                             (count (filter (fn [c]
+                                              (= gy (nth c 1)))
+                                            cells)))
+                           (range (dec (count rows))))))]
+    {:row-ptr row-ptr
+     :col-idx (mapv first cells)
+     :cells cells}))
+
 (defn by-id [id] (first (filter #(= id (:id %)) registry)))
 (defn by-name [name] (first (filter #(= name (:name %)) registry)))
 (defn names [] (mapv :name registry))
