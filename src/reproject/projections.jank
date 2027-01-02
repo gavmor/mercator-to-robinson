@@ -1558,10 +1558,12 @@
                                   [-180.0 -110.0 -20.0 70.0 160.0]))
                      seeds)]
     (when (seq candidates)
-      (let [nearest (nth candidates 0)
-            dx (- (nth nearest 2) x)
-            dy (- (nth nearest 3) y)]
-        (when (or polar? (< (+ (* dx dx) (* dy dy)) 0.04))
+      (let [min-d (reduce (fn [best seed]
+                            (let [dx (- (nth seed 2) x)
+                                  dy (- (nth seed 3) y)]
+                              (min best (+ (* dx dx) (* dy dy)))))
+                          1e9 candidates)]
+        (when (or polar? (< min-d 0.04))
           (loop [i 0]
             (when (< i (count candidates))
               (let [seed (nth candidates i)]
