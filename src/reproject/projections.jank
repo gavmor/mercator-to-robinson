@@ -1570,7 +1570,7 @@
                               (min best (+ (* dx dx) (* dy dy)))))
                           1e9 candidates)]
         (when (< min-d 0.04)
-          (let [ordered (vec (concat (take 8 (sort-by
+          (let [ordered (vec (concat (take 16 (sort-by
                                       (fn [seed]
                                         (let [dx (- (nth seed 2) x)
                                               dy (- (nth seed 3) y)]
