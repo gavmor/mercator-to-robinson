@@ -1521,7 +1521,7 @@
 
 (defn- ck-lut-seeds [x y]
   (get (ck-lut)
-       [(long (floor (/ x 0.1))) (long (floor (/ y 0.1)))]
+       [(long (floor (/ x 0.05))) (long (floor (/ y 0.05)))]
        []))
 
 (defn- ck-try-seed [x y lon lat]
