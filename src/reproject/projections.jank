@@ -1520,9 +1520,17 @@
           table))))
 
 (defn- ck-lut-seeds [x y]
-  (get (ck-lut)
-       [(long (floor (/ x 0.05))) (long (floor (/ y 0.05)))]
-       []))
+  (let [table (ck-lut)
+        bx (long (floor (/ x 0.05)))
+        by (long (floor (/ y 0.05)))
+        own (get table [bx by] [])]
+    (if (seq own)
+      own
+      (vec (mapcat (fn [dx]
+                     (mapcat (fn [dy]
+                               (get table [(+ bx dx) (+ by dy)] []))
+                             [-1 0 1]))
+                   [-1 0 1])))))
 
 (defn- ck-try-seed [x y lon lat]
   (let [ll (newton-inverse-seeded-cap cahill-keyes-forward x y
