@@ -1547,6 +1547,8 @@
   ;; temperate seeds that stall at the polar kink. Elsewhere
   ;; nearest-seed distance gates far-outside points to nil.
   (let [seeds (ck-lut-seeds x y)
+        _ (when (< x -1.93)
+            (println "CKTRACE" x y "seeds" seeds))
         polar? (> (fabs y) 0.65)
         candidates (if polar?
                      (concat (filter (fn [seed]
