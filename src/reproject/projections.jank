@@ -1484,35 +1484,44 @@
         (reset! ck-seeds-cache seeds)
         seeds)))
 
+(defn- ck-try-seed [x y lon lat]
+  (let [ll (newton-inverse-seeded cahill-keyes-forward x y
+                                  (* lon deg) (* lat deg))
+        q (when ll (cahill-keyes-forward (first ll) (second ll)))]
+    (when (and q
+               (< (+ (fabs (- (first q) x))
+                     (fabs (- (second q) y)))
+                  1e-9)
+               (<= (fabs (second ll)) (+ half-pi 1e-9)))
+      [(wrap-lam (first ll)) (second ll)])))
+
 (defn- cahill-keyes-inverse [x y]
   ;; Octant-seeded Newton on the forward, not the polyhedral
   ;; candidate machinery: ck-raw already encodes the M
   ;; arrangement, face polygons near the polar corners do not
   ;; contain their interiors, and nearest-face fallback made
   ;; every outside-outline point try six faces of multi-seed
-  ;; Newton. Try the four nearest seeds by forward distance
-  ;; (a single seed stalls at graticule kinks), accept only
-  ;; forward-back agreement (outside the net stays nil).
-  (let [ordered (sort-by (fn [seed]
-                           (let [dx (- (nth seed 2) x)
-                                 dy (- (nth seed 3) y)]
-                             (+ (* dx dx) (* dy dy))))
-                         (ck-inverse-seeds))]
-    (loop [i 0]
-      (when (< i 4)
-        (let [seed (nth ordered i)
-              ll (newton-inverse-seeded
-                  cahill-keyes-forward x y
-                  (* (nth seed 0) deg) (* (nth seed 1) deg))
-              q (when ll
-                  (cahill-keyes-forward (first ll) (second ll)))]
-          (if (and q
-                   (< (+ (fabs (- (first q) x))
-                         (fabs (- (second q) y)))
-                      1e-9)
-                   (<= (fabs (second ll)) (+ half-pi 1e-9)))
-            [(wrap-lam (first ll)) (second ll)]
-            (recur (inc i))))))))
+  ;; Newton. Analytic guess first (most interior points);
+  ;; seed-grid fallback only near the net, so far-outside
+  ;; points stay nil without four doomed Newtons. Accept
+  ;; only forward-back agreement.
+  (or (ck-try-seed x y
+                   (clamp (* x 75.0) -180.0 180.0)
+                   (clamp (* y 85.0) -85.0 85.0))
+      (let [ordered (sort-by (fn [seed]
+                               (let [dx (- (nth seed 2) x)
+                                     dy (- (nth seed 3) y)]
+                                 (+ (* dx dx) (* dy dy))))
+                             (ck-inverse-seeds))
+            nearest (nth ordered 0)
+            dx (- (nth nearest 2) x)
+            dy (- (nth nearest 3) y)]
+        (when (< (+ (* dx dx) (* dy dy)) 0.09)
+          (loop [i 0]
+            (when (< i 4)
+              (let [seed (nth ordered i)]
+                (or (ck-try-seed x y (nth seed 0) (nth seed 1))
+                    (recur (inc i))))))))))
 
 ;; Dymaxion (Fuller 1943/1954 AirOcean): icosahedral net with
 ;; Gray-Fuller face projection (d3 geoAirocean, ISC; Gray 1995
