@@ -1536,7 +1536,7 @@
             dy (- (nth nearest 3) y)]
         (when (< (+ (* dx dx) (* dy dy)) 0.04)
           (loop [i 0]
-            (when (< i (min 4 (count seeds)))
+            (when (< i (min 8 (count seeds)))
               (let [seed (nth seeds i)]
                 (or (ck-try-seed x y (nth seed 0) (nth seed 1))
                     (recur (inc i)))))))))))
