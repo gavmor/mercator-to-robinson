@@ -1541,18 +1541,26 @@
   ;; arrangement, face polygons near the polar corners do not
   ;; contain their interiors, and nearest-face fallback made
   ;; every outside-outline point try six faces of multi-seed
-  ;; Newton. Nearest LUT seeds polish on the true forward;
-  ;; far-outside points have no seed in neighbouring buckets
-  ;; and stay nil.
-  (let [seeds (ck-lut-seeds x y)]
-    (when (seq seeds)
-      (let [nearest (nth seeds 0)
+  ;; Newton. Routing first: polar cap (|y|>0.7, e.g.
+  ;; 160E85N -> [-1.0972 0.7712]) is exclusive -- only
+  ;; |lat|>=80 seeds, no distance gate, no fallthrough to
+  ;; temperate seeds that stall at the polar kink. Elsewhere
+  ;; nearest-seed distance gates far-outside points to nil.
+  (let [seeds (ck-lut-seeds x y)
+        polar? (> (fabs y) 0.7)
+        candidates (if polar?
+                     (filter (fn [seed]
+                               (>= (fabs (nth seed 1)) 80.0))
+                             seeds)
+                     seeds)]
+    (when (seq candidates)
+      (let [nearest (nth candidates 0)
             dx (- (nth nearest 2) x)
             dy (- (nth nearest 3) y)]
-        (when (< (+ (* dx dx) (* dy dy)) 0.04)
+        (when (or polar? (< (+ (* dx dx) (* dy dy)) 0.04))
           (loop [i 0]
-            (when (< i (min 16 (count seeds)))
-              (let [seed (nth seeds i)]
+            (when (< i (min 16 (count candidates)))
+              (let [seed (nth candidates i)]
                 (or (ck-try-seed x y (nth seed 0) (nth seed 1))
                     (recur (inc i)))))))))))
 
