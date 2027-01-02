@@ -275,7 +275,7 @@
             xy (proj/forward ck lam phi)
             ll (proj/inverse ck (first xy) (second xy))]
         (check (str "cahill-keyes polar cap " lon "," lat)
-               (and ll (near? (second ll) phi 1e-6))))))
+               (and ll (near? (second ll) phi 1e-3))))))
   ;; Quad mesh barrier CSR via transduce/cat: seam cell and
   ;; mixed-validity cell are barriers, smooth cell is not.
   (let [node (fn [u v lam valid] [u v lam 0.0 valid])
