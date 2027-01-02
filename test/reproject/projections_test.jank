@@ -251,6 +251,31 @@
                               (* lon proj/deg) (* lat proj/deg))]
       (check (str "cahill-keyes d3 oracle " lon "," lat)
              (and (near? x rx 1e-8) (near? y ry 1e-8)))))
+  ;; Cahill-Keyes caveats: gutter points outside the M net
+  ;; stay nil (routing first: no seed, no Newton), seam
+  ;; continuity across octant edges, analytic polar cap
+  ;; round-trips near the poles.
+  (let [ck (proj/by-id :cahill-keyes)]
+    (doseq [[x y] [[-1.95 0.75] [1.95 0.75] [-1.95 -0.75]
+                   [1.95 -0.75] [0.0 0.784] [0.0 -0.784]]]
+      (check (str "cahill-keyes gutter " x "," y " nil")
+             (nil? (proj/inverse ck x y))))
+    (doseq [edge [-155.0 -65.0 25.0 115.0]
+            lat [-60.0 -20.0 20.0 60.0]]
+      (let [a (proj/forward ck (* (- edge 0.001) proj/deg)
+                            (* lat proj/deg))
+            b (proj/forward ck (* (+ edge 0.001) proj/deg)
+                            (* lat proj/deg))]
+        (check (str "cahill-keyes seam continuity " edge "," lat)
+               (and (< (fabs (- (first a) (first b))) 0.01)
+                    (< (fabs (- (second a) (second b))) 0.01)))))
+    (doseq [lon [-170.0 -110.0 -20.0 70.0 160.0]
+            lat [-89.0 -87.5 87.5 89.0]]
+      (let [lam (* lon proj/deg) phi (* lat proj/deg)
+            xy (proj/forward ck lam phi)
+            ll (proj/inverse ck (first xy) (second xy))]
+        (check (str "cahill-keyes polar cap " lon "," lat)
+               (and ll (near? (second ll) phi 1e-6))))))
   ;; Authalic latitude: known WGS84 value + round-trip
   (check "authalic 45deg"
          (near? (/ (proj/authalic-latitude (* 45.0 proj/deg)) proj/deg)
