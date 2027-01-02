@@ -1469,45 +1469,60 @@
 (def ^:private ck-lut-cache (atom nil))
 
 (defn- ck-lut []
-  ;; Inverse LUT: tabulate the forward on a 2.5-degree lon/lat
-  ;; grid once, bucket seeds by forward xy (0.05 cells).
-  ;; Lookup is index arithmetic, never a float array index:
-  ;; bucket keys are quantized integers (the pasted kernel's
-  ;; inv_m[m] indexed an array by float degrees, which is
-  ;; out of bounds for m<0 and m>=45). Seed error is at most
+  ;; Inverse LUT: tabulate the forward on a 2.5-degree
+  ;; lon/lat grid once, bucket seeds by forward xy, and
+  ;; precompute each bucket's eight nearest seeds (by bucket
+  ;; centre) so lookup is O(1). Bucket keys are quantized
+  ;; integers, never a float array index: the pasted
+  ;; kernel's inv_m[m] indexed an array by float degrees,
+  ;; out of bounds for m<0 and m>=45. Seed error is at most
   ;; half a grid diagonal (~1.8 degrees); Newton polish on
-  ;; the true forward then accepts only forward-back
-  ;; agreement <1e-9, so LUT error never reaches output.
+  ;; the true forward accepts only forward-back agreement
+  ;; <1e-9, so LUT error never reaches output.
   (or @ck-lut-cache
       (let [buckets (atom {})]
         (doseq [lon (range -180.0 181.0 2.5)
                 lat (range -90.0 91.0 2.5)]
           (let [q (cahill-keyes-forward (* lon deg) (* lat deg))
-                bx (long (floor (/ (first q) 0.05)))
-                by (long (floor (/ (second q) 0.05)))
-                key [bx by]]
-            (swap! buckets update key
+                bx (long (floor (/ (first q) 0.1)))
+                by (long (floor (/ (second q) 0.1)))]
+            (swap! buckets update [bx by]
                    (fn [v] (conj (or v [])
                                  [lon lat (first q) (second q)])))))
-        (reset! ck-lut-cache @buckets)
-        @buckets)))
+        (let [raw @buckets
+              table (into {}
+                          (map (fn [entry]
+                                 (let [key (first entry)
+                                       cx (* (+ (nth key 0) 0.5) 0.1)
+                                       cy (* (+ (nth key 1) 0.5) 0.1)
+                                       nearby
+                                       (vec (mapcat
+                                             (fn [dx]
+                                               (mapcat
+                                                (fn [dy]
+                                                  (get raw
+                                                       [(+ (nth key 0) dx)
+                                                        (+ (nth key 1) dy)]
+                                                       []))
+                                                [-1 0 1]))
+                                             [-1 0 1]))
+                                       ordered
+                                       (sort-by
+                                        (fn [seed]
+                                          (let [ddx (- (nth seed 2) cx)
+                                                ddy (- (nth seed 3) cy)]
+                                            (+ (* ddx ddx)
+                                               (* ddy ddy))))
+                                        nearby)]
+                                   [key (vec (take 8 ordered))]))
+                               raw))]
+          (reset! ck-lut-cache table)
+          table))))
 
 (defn- ck-lut-seeds [x y]
-  ;; Seeds in neighbouring buckets, nearest first.
-  (let [lut (ck-lut)
-        bx (long (floor (/ x 0.05)))
-        by (long (floor (/ y 0.05)))
-        nearby (vec (mapcat (fn [dx]
-                              (mapcat (fn [dy]
-                                        (get lut [(+ bx dx) (+ by dy)]
-                                             []))
-                                      [-1 0 1]))
-                            [-1 0 1]))]
-    (sort-by (fn [seed]
-               (let [ddx (- (nth seed 2) x)
-                     ddy (- (nth seed 3) y)]
-                 (+ (* ddx ddx) (* ddy ddy))))
-             nearby)))
+  (get (ck-lut)
+       [(long (floor (/ x 0.1))) (long (floor (/ y 0.1)))]
+       []))
 
 (defn- ck-try-seed [x y lon lat]
   (let [ll (newton-inverse-seeded-cap cahill-keyes-forward x y
