@@ -1570,11 +1570,17 @@
                               (min best (+ (* dx dx) (* dy dy)))))
                           1e9 candidates)]
         (when (< min-d 0.04)
-          (loop [i 0]
-            (when (< i (count candidates))
-              (let [seed (nth candidates i)]
-                (or (ck-try-seed x y (nth seed 0) (nth seed 1))
-                    (recur (inc i)))))))))))
+          (let [ordered (vec (take 8 (sort-by
+                                      (fn [seed]
+                                        (let [dx (- (nth seed 2) x)
+                                              dy (- (nth seed 3) y)]
+                                          (+ (* dx dx) (* dy dy))))
+                                      candidates)))]
+            (loop [i 0]
+              (when (< i (count ordered))
+                (let [seed (nth ordered i)]
+                  (or (ck-try-seed x y (nth seed 0) (nth seed 1))
+                      (recur (inc i))))))))))))
 
 ;; Dymaxion (Fuller 1943/1954 AirOcean): icosahedral net with
 ;; Gray-Fuller face projection (d3 geoAirocean, ISC; Gray 1995
