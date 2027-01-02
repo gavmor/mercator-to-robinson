@@ -1549,9 +1549,7 @@
   (let [seeds (ck-lut-seeds x y)
         polar? (> (fabs y) 0.65)
         candidates (if polar?
-                     (concat (filter (fn [seed]
-                                       (>= (fabs (nth seed 1)) 80.0))
-                                     seeds)
+                     (concat seeds
                              (map (fn [lon]
                                     [lon (* (if (neg? y) -85.0 85.0)
                                             1.0) x y])
