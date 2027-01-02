@@ -1520,7 +1520,7 @@
 
 (defn- ck-try-seed [x y lon lat]
   (let [ll (newton-inverse-seeded-cap cahill-keyes-forward x y
-                                      (* lon deg) (* lat deg) 16)
+                                      (* lon deg) (* lat deg) 40)
         q (when ll (cahill-keyes-forward (first ll) (second ll)))]
     (when (and q
                (< (+ (fabs (- (first q) x))
