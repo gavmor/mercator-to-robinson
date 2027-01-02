@@ -1471,7 +1471,7 @@
 (defn- ck-lut []
   ;; Inverse LUT: tabulate the forward on a 2.5-degree
   ;; lon/lat grid once, bucket seeds by forward xy, and
-  ;; precompute each bucket's sixteen nearest seeds (by bucket
+  ;; precompute each bucket's thirty-two nearest seeds (by bucket
   ;; centre) so lookup is O(1). Bucket keys are quantized
   ;; integers, never a float array index: the pasted
   ;; kernel's inv_m[m] indexed an array by float degrees,
@@ -1514,7 +1514,7 @@
                                             (+ (* ddx ddx)
                                                (* ddy ddy))))
                                         nearby)]
-                                   [key (vec (take 16 ordered))]))
+                                   [key (vec (take 32 ordered))]))
                                raw))]
           (reset! ck-lut-cache table)
           table))))
@@ -1559,7 +1559,7 @@
             dy (- (nth nearest 3) y)]
         (when (or polar? (< (+ (* dx dx) (* dy dy)) 0.04))
           (loop [i 0]
-            (when (< i (min 16 (count candidates)))
+            (when (< i (min 32 (count candidates)))
               (let [seed (nth candidates i)]
                 (or (ck-try-seed x y (nth seed 0) (nth seed 1))
                     (recur (inc i)))))))))))
