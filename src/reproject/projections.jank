@@ -1560,7 +1560,7 @@
                      (concat seeds
                              (map (fn [lon]
                                     [lon (* (if (neg? y) -85.0 85.0)
-                                            1.0) x y])
+                                            1.0) 1e9 1e9])
                                   [-180.0 -110.0 -20.0 70.0 160.0]))
                      seeds)]
     (when (seq candidates)
@@ -1569,7 +1569,7 @@
                                   dy (- (nth seed 3) y)]
                               (min best (+ (* dx dx) (* dy dy)))))
                           1e9 candidates)]
-        (when (or polar? (< min-d 0.04))
+        (when (< min-d 0.04)
           (loop [i 0]
             (when (< i (count candidates))
               (let [seed (nth candidates i)]
