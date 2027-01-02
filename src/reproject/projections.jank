@@ -1501,32 +1501,29 @@
   ;; arrangement, face polygons near the polar corners do not
   ;; contain their interiors, and nearest-face fallback made
   ;; every outside-outline point try six faces of multi-seed
-  ;; Newton. Pick the seed whose forward point is nearest,
-  ;; Newton from there, accept only forward-back agreement
-  ;; (outside the net stays nil).
-  (let [seed (loop [i 1 best (nth (ck-inverse-seeds) 0)]
-               (if (>= i (count (ck-inverse-seeds)))
-                 best
-                 (let [candidate (nth (ck-inverse-seeds) i)
-                       dx (- (nth candidate 2) x)
-                       dy (- (nth candidate 3) y)
-                       bx (- (nth best 2) x)
-                       by (- (nth best 3) y)]
-                   (recur (inc i)
-                          (if (< (+ (* dx dx) (* dy dy))
-                                 (+ (* bx bx) (* by by)))
-                            candidate
-                            best)))))
-        ll (newton-inverse-seeded cahill-keyes-forward x y
-                                  (* (nth seed 0) deg)
-                                  (* (nth seed 1) deg))
-        q (when ll (cahill-keyes-forward (first ll) (second ll)))]
-    (when (and q
-               (< (+ (fabs (- (first q) x))
-                     (fabs (- (second q) y)))
-                  1e-9)
-               (<= (fabs (second ll)) (+ half-pi 1e-9)))
-      [(wrap-lam (first ll)) (second ll)])))
+  ;; Newton. Try the four nearest seeds by forward distance
+  ;; (a single seed stalls at graticule kinks), accept only
+  ;; forward-back agreement (outside the net stays nil).
+  (let [ordered (sort-by (fn [seed]
+                           (let [dx (- (nth seed 2) x)
+                                 dy (- (nth seed 3) y)]
+                             (+ (* dx dx) (* dy dy))))
+                         (ck-inverse-seeds))]
+    (loop [i 0]
+      (when (< i 4)
+        (let [seed (nth ordered i)
+              ll (newton-inverse-seeded
+                  cahill-keyes-forward x y
+                  (* (nth seed 0) deg) (* (nth seed 1) deg))
+              q (when ll
+                  (cahill-keyes-forward (first ll) (second ll)))]
+          (if (and q
+                   (< (+ (fabs (- (first q) x))
+                         (fabs (- (second q) y)))
+                      1e-9)
+                   (<= (fabs (second ll)) (+ half-pi 1e-9)))
+            [(wrap-lam (first ll)) (second ll)]
+            (recur (inc i))))))))
 
 ;; Dymaxion (Fuller 1943/1954 AirOcean): icosahedral net with
 ;; Gray-Fuller face projection (d3 geoAirocean, ISC; Gray 1995
