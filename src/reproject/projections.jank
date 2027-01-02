@@ -1484,8 +1484,8 @@
         (doseq [lon (range -180.0 181.0 2.5)
                 lat (range -90.0 91.0 2.5)]
           (let [q (cahill-keyes-forward (* lon deg) (* lat deg))
-                bx (long (floor (/ (first q) 0.1)))
-                by (long (floor (/ (second q) 0.1)))]
+                bx (long (floor (/ (first q) 0.05)))
+                by (long (floor (/ (second q) 0.05)))]
             (swap! buckets update [bx by]
                    (fn [v] (conj (or v [])
                                  [lon lat (first q) (second q)])))))
@@ -1547,8 +1547,6 @@
   ;; temperate seeds that stall at the polar kink. Elsewhere
   ;; nearest-seed distance gates far-outside points to nil.
   (let [seeds (ck-lut-seeds x y)
-        _ (when (< x -1.93)
-            (println "CKTRACE" x y "seeds" seeds))
         polar? (> (fabs y) 0.65)
         candidates (if polar?
                      (concat (filter (fn [seed]
