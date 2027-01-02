@@ -1541,13 +1541,13 @@
   ;; arrangement, face polygons near the polar corners do not
   ;; contain their interiors, and nearest-face fallback made
   ;; every outside-outline point try six faces of multi-seed
-  ;; Newton. Routing first: polar cap (|y|>0.7, e.g.
+  ;; Newton. Routing first: polar cap (|y|>0.65, e.g.
   ;; 160E85N -> [-1.0972 0.7712]) is exclusive -- only
   ;; |lat|>=80 seeds, no distance gate, no fallthrough to
   ;; temperate seeds that stall at the polar kink. Elsewhere
   ;; nearest-seed distance gates far-outside points to nil.
   (let [seeds (ck-lut-seeds x y)
-        polar? (> (fabs y) 0.7)
+        polar? (> (fabs y) 0.65)
         candidates (if polar?
                      (concat (filter (fn [seed]
                                        (>= (fabs (nth seed 1)) 80.0))
