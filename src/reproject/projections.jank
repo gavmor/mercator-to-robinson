@@ -1558,10 +1558,12 @@
         polar? (> (fabs y) 0.65)
         candidates (if polar?
                      (concat seeds
-                             (map (fn [lon]
-                                    [lon (* (if (neg? y) -85.0 85.0)
-                                            1.0) 1e9 1e9])
-                                  [-180.0 -110.0 -20.0 70.0 160.0]))
+                             (mapcat (fn [lat]
+                                       (map (fn [lon]
+                                              [lon (* (if (neg? y) -1.0 1.0)
+                                                      lat) 1e9 1e9])
+                                            [-180.0 -110.0 -20.0 70.0 160.0]))
+                                     [85.0 89.0]))
                      seeds)]
     (when (seq candidates)
       (let [min-d (reduce (fn [best seed]
@@ -1577,7 +1579,7 @@
                                           (+ (* dx dx) (* dy dy))))
                                       candidates))
                                      (when polar?
-                                       (take-last 5 candidates))))]
+                                       (take-last 10 candidates))))]
             (loop [i 0]
               (when (< i (count ordered))
                 (let [seed (nth ordered i)]
