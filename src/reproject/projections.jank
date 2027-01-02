@@ -1570,12 +1570,14 @@
                               (min best (+ (* dx dx) (* dy dy)))))
                           1e9 candidates)]
         (when (< min-d 0.04)
-          (let [ordered (vec (take 8 (sort-by
+          (let [ordered (vec (concat (take 8 (sort-by
                                       (fn [seed]
                                         (let [dx (- (nth seed 2) x)
                                               dy (- (nth seed 3) y)]
                                           (+ (* dx dx) (* dy dy))))
-                                      candidates)))]
+                                      candidates))
+                                     (when polar?
+                                       (drop 64 candidates))))]
             (loop [i 0]
               (when (< i (count ordered))
                 (let [seed (nth ordered i)]
