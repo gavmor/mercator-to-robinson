@@ -1549,9 +1549,13 @@
   (let [seeds (ck-lut-seeds x y)
         polar? (> (fabs y) 0.7)
         candidates (if polar?
-                     (filter (fn [seed]
-                               (>= (fabs (nth seed 1)) 80.0))
-                             seeds)
+                     (concat (filter (fn [seed]
+                                       (>= (fabs (nth seed 1)) 80.0))
+                                     seeds)
+                             (map (fn [lon]
+                                    [lon (* (if (neg? y) -85.0 85.0)
+                                            1.0) x y])
+                                  [-180.0 -110.0 -20.0 70.0 160.0]))
                      seeds)]
     (when (seq candidates)
       (let [nearest (nth candidates 0)
@@ -1559,7 +1563,7 @@
             dy (- (nth nearest 3) y)]
         (when (or polar? (< (+ (* dx dx) (* dy dy)) 0.04))
           (loop [i 0]
-            (when (< i (min 32 (count candidates)))
+            (when (< i (count candidates))
               (let [seed (nth candidates i)]
                 (or (ck-try-seed x y (nth seed 0) (nth seed 1))
                     (recur (inc i)))))))))))
